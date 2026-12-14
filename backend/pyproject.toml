@@ -10,6 +10,8 @@ filterwarnings = [
 line-length = 100
 target-version = "py314"
 src = ["app", "tests"]
+# Alembic autogenerates these files; they are not hand-written code.
+extend-exclude = ["alembic/versions"]
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "B", "UP"]

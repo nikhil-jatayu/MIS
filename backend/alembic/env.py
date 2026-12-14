@@ -6,9 +6,9 @@ from logging.config import fileConfig
 from alembic import context
 from sqlalchemy import create_engine, pool
 
+import app.models  # noqa: F401  (register all tables on Base.metadata)
 from app.core.config import settings
 from app.db.base import Base
-import app.models  # noqa: F401  (register all tables on Base.metadata)
 
 config = context.config
 database_url = os.getenv("ALEMBIC_DATABASE_URL", settings.database_url)
