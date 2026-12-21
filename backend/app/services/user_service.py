@@ -12,7 +12,7 @@ from app.models.user import User
 from app.schemas.common import Page
 from app.schemas.user import UserCreate, UserRead, UserUpdate
 from app.services import audit_service
-from app.services.auth_service import ensure_last_super_admin_guard
+from app.services.auth_service import ensure_last_super_admin_guard, notify_password_changed
 from app.services.pagination import build_page, paginate
 
 
@@ -167,6 +167,7 @@ def reset_password(
     )
     db.commit()
     db.refresh(user)
+    notify_password_changed(user, "admin")
     return user
 
 

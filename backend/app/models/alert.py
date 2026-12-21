@@ -43,6 +43,8 @@ class Alert(Base):
         Boolean, nullable=False, default=False, server_default="false", index=True
     )
     alert_date: Mapped[date] = mapped_column(Date, nullable=False, index=True, default=date.today)
+    # Set only after the alert has been included in a delivered email digest.
+    notified_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=func.now()
     )

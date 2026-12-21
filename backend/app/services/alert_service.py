@@ -2,7 +2,8 @@ from __future__ import annotations
 
 import logging
 import uuid
-from datetime import UTC, date, datetime
+from collections import defaultdict
+from datetime import UTC, date, datetime, timedelta
 from uuid import UUID
 from zoneinfo import ZoneInfo
 
@@ -20,9 +21,17 @@ from app.models.user import User
 from app.schemas.alert import AlertRead, AlertRunResult
 from app.schemas.common import Page
 from app.services import settings_service
+from app.services.email_service import (
+    AlertEmailItem,
+    email_configured,
+    send_alert_digest_email,
+)
 from app.services.pagination import build_page, paginate
 
 logger = logging.getLogger(__name__)
+
+# Failed deliveries stay un-notified and are retried on the next scheduler run.
+ALERT_EMAIL_LOOKBACK_HOURS = 48
 
 
 def _local_date(value: datetime, tz: ZoneInfo) -> date:
@@ -173,6 +182,79 @@ def run_time_counter(db: Session, *, now: datetime | None = None) -> AlertRunRes
         result.duplicates_skipped,
     )
     return result
+
+
+def deliver_alert_emails(db: Session, *, now: datetime | None = None) -> int:
+    """Email escalated alerts as one digest per recipient.
+
+    Alerts are marked notified only after the email is accepted by the relay, so
+    the next scheduler run retries failures. The lookback window prevents a
+    stale backlog from being emailed after SMTP is configured or re-enabled.
+    """
+    if not email_configured():
+        return 0
+
+    current = now.astimezone(UTC) if now else datetime.now(UTC)
+    cutoff = current - timedelta(hours=ALERT_EMAIL_LOOKBACK_HOURS)
+    rows = db.execute(
+        select(
+            Alert.id,
+            Alert.message,
+            Alert.alert_date,
+            Alert.user_id,
+            User.email,
+            User.name,
+        )
+        .join(User, User.id == Alert.user_id)
+        .where(
+            Alert.notified_at.is_(None),
+            Alert.type == AlertType.ESCALATED,
+            Alert.created_at >= cutoff,
+            User.is_active.is_(True),
+        )
+        .order_by(Alert.created_at.asc())
+    ).all()
+    if not rows:
+        return 0
+
+    items_by_user: dict[uuid.UUID, list[AlertEmailItem]] = defaultdict(list)
+    ids_by_user: dict[uuid.UUID, list[uuid.UUID]] = defaultdict(list)
+    recipients: dict[uuid.UUID, tuple[str, str]] = {}
+    for alert_id, message, alert_date, user_id, email, name in rows:
+        items_by_user[user_id].append(AlertEmailItem(message=message, alert_date=alert_date))
+        ids_by_user[user_id].append(alert_id)
+        recipients[user_id] = (email, name)
+
+    alerts_url = f"{settings.frontend_base_url.rstrip('/')}/alerts"
+    delivered = 0
+    for user_id, items in items_by_user.items():
+        email, name = recipients[user_id]
+        try:
+            send_alert_digest_email(
+                recipient=email,
+                recipient_name=name,
+                alerts=items,
+                alerts_url=alerts_url,
+            )
+        except Exception:
+            logger.exception("Alert digest email failed for user %s", user_id)
+            db.rollback()
+            continue
+
+        db.execute(
+            update(Alert)
+            .where(Alert.id.in_(ids_by_user[user_id]))
+            .values(notified_at=current)
+        )
+        db.commit()
+        delivered += len(items)
+
+    logger.info(
+        "Alert email delivery: %s alert(s) sent to %s recipient(s)",
+        delivered,
+        len(items_by_user),
+    )
+    return delivered
 
 
 def list_alerts(

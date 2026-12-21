@@ -23,7 +23,12 @@ from app.models.enums import UserRole
 from app.models.password_reset import PasswordResetToken
 from app.models.user import User
 from app.services import audit_service
-from app.services.email_service import send_password_reset_email
+from app.services.email_service import (
+    PasswordChangeReason,
+    email_configured,
+    send_password_changed_email,
+    send_password_reset_email,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -99,6 +104,16 @@ class PasswordResetRequestLimiter:
 
 
 password_reset_limiter = PasswordResetRequestLimiter()
+
+
+def notify_password_changed(user: User, reason: PasswordChangeReason) -> None:
+    """Best-effort security email; delivery problems never block the change."""
+    if not email_configured():
+        return
+    try:
+        send_password_changed_email(recipient=user.email, changed_via=reason)
+    except Exception:
+        logger.exception("Password-change notification email could not be delivered")
 
 
 def request_password_reset(db: Session, *, email: str, client_host: str) -> None:
@@ -196,6 +211,7 @@ def complete_password_reset(db: Session, *, token: str, new_password: str) -> Us
     )
     db.commit()
     db.refresh(user)
+    notify_password_changed(user, "reset_link")
     return user
 
 
@@ -251,6 +267,7 @@ def change_password(
     )
     db.commit()
     db.refresh(user)
+    notify_password_changed(user, "self")
     return user
 
 

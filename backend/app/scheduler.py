@@ -7,7 +7,7 @@ from apscheduler.triggers.interval import IntervalTrigger
 
 from app.core.config import settings
 from app.db.session import SessionLocal
-from app.services.alert_service import run_time_counter
+from app.services.alert_service import deliver_alert_emails, run_time_counter
 
 logger = logging.getLogger(__name__)
 
@@ -21,6 +21,11 @@ def _run_alert_job() -> None:
     except Exception:
         db.rollback()
         logger.exception("Scheduled Time Counter run failed")
+    try:
+        deliver_alert_emails(db)
+    except Exception:
+        db.rollback()
+        logger.exception("Scheduled alert email delivery failed")
     finally:
         db.close()
 
