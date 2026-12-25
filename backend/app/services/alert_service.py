@@ -12,7 +12,7 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.orm import Session, selectinload
 
 from app.core.config import settings
-from app.core.errors import NotFoundError
+from app.core.errors import ConflictError, NotFoundError
 from app.models.alert import Alert
 from app.models.enums import AlertType, ProjectStatus, UserRole
 from app.models.progress import ProgressLog
@@ -20,7 +20,7 @@ from app.models.project import Project, ProjectMember
 from app.models.user import User
 from app.schemas.alert import AlertRead, AlertRunResult
 from app.schemas.common import Page
-from app.services import settings_service
+from app.services import audit_service, settings_service
 from app.services.email_service import (
     AlertEmailItem,
     email_configured,
@@ -312,6 +312,43 @@ def recent_alerts(db: Session, *, user: User, limit: int = 5) -> list[AlertRead]
         .limit(limit)
     ).all()
     return [AlertRead.model_validate(alert) for alert in alerts]
+
+
+def reply_to_alert(db: Session, *, user: User, alert_id: UUID, reply: str) -> Alert:
+    alert = db.scalar(
+        select(Alert)
+        .where(Alert.id == alert_id, Alert.user_id == user.id)
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    )
+    if not alert:
+        raise NotFoundError("Alert not found")
+    if alert.reply is not None:
+        if alert.reply == reply:
+            return alert
+        raise ConflictError("This alert already has a reply", code="ALERT_ALREADY_REPLIED")
+
+    alert.reply = reply
+    alert.reply_author = user.name
+    alert.replied_at = datetime.now(UTC)
+    alert.is_read = True
+    audit_service.record(
+        db, actor_id=user.id, action="CREATE", entity="alert_reply",
+        entity_id=alert.id, after={"project_id": str(alert.project_id)},
+    )
+    db.commit()
+    return alert
+
+
+def list_replies(db: Session, *, page: int, page_size: int) -> Page[AlertRead]:
+    statement = (
+        select(Alert)
+        .options(selectinload(Alert.project))
+        .where(Alert.replied_at.is_not(None))
+        .order_by(Alert.replied_at.desc(), Alert.id.desc())
+    )
+    items, total = paginate(db, statement, page=page, page_size=page_size)
+    return build_page([AlertRead.model_validate(alert) for alert in items], total, page, page_size)
 
 
 def mark_read(db: Session, *, user: User, alert_id: UUID) -> Alert:

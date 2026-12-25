@@ -4,8 +4,8 @@ from uuid import UUID
 
 from fastapi import APIRouter, Query
 
-from app.core.deps import CurrentUser, DatabaseSession, Pagination, SuperAdminUser
-from app.schemas.alert import AlertRead, AlertRunResult, UnreadCount
+from app.core.deps import AdminUser, CurrentUser, DatabaseSession, Pagination, SuperAdminUser
+from app.schemas.alert import AlertRead, AlertReply, AlertRunResult, UnreadCount
 from app.schemas.common import MessageResponse, Page
 from app.services import alert_service
 
@@ -26,6 +26,19 @@ def list_alerts(
         page_size=pagination.page_size,
         unread_only=unread_only,
     )
+
+
+@router.get("/replies", response_model=Page[AlertRead])
+def list_replies(db: DatabaseSession, pagination: Pagination, _: AdminUser) -> Page[AlertRead]:
+    return alert_service.list_replies(db, page=pagination.page, page_size=pagination.page_size)
+
+
+@router.post("/{alert_id}/reply", response_model=MessageResponse)
+def reply_to_alert(
+    alert_id: UUID, payload: AlertReply, db: DatabaseSession, user: CurrentUser
+) -> MessageResponse:
+    alert_service.reply_to_alert(db, user=user, alert_id=alert_id, reply=payload.reply)
+    return MessageResponse(message="Reply saved")
 
 
 @router.get("/unread-count", response_model=UnreadCount)
