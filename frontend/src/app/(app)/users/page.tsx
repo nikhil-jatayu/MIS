@@ -51,10 +51,11 @@ import {
 } from "@/lib/utils";
 
 const ROLES = Object.keys(ROLE_LABELS) as UserRole[];
+const DEFAULT_TEMPORARY_PASSWORD = "JatayuTEST1#";
 const PASSWORD_PATTERN =
   /^(?=.*[a-z])(?=.*[A-Z])(?=.*\d)(?=.*[^A-Za-z0-9]).{8,128}$/;
 
-const departmentSchema = z.union([z.literal(""), z.enum(DEPARTMENT_OPTIONS)]);
+const departmentSchema = z.enum(DEPARTMENT_OPTIONS);
 
 const createSchema = z
   .object({
@@ -422,9 +423,9 @@ function CreateUserModal({ onClose }: { onClose: () => void }) {
       name: "",
       email: "",
       role: "USER",
-      department: "",
+      department: "" as Department,
       department_other: "",
-      temporary_password: "",
+      temporary_password: DEFAULT_TEMPORARY_PASSWORD,
     },
   });
   const selectedDepartment = useWatch({ control, name: "department" });
@@ -435,7 +436,7 @@ function CreateUserModal({ onClose }: { onClose: () => void }) {
         method: "POST",
         body: JSON.stringify({
           ...values,
-          department: values.department || null,
+          department: values.department,
           department_other:
             values.department === "other"
               ? values.department_other.trim()
@@ -502,9 +503,12 @@ function CreateUserModal({ onClose }: { onClose: () => void }) {
             label="Department"
             htmlFor="new-user-department"
             error={errors.department?.message}
+            required
           >
             <Select id="new-user-department" {...register("department")}>
-              <option value="">Not assigned</option>
+              <option value="" disabled>
+                Select department
+              </option>
               {DEPARTMENT_OPTIONS.map((item) => (
                 <option key={item} value={item}>
                   {DEPARTMENT_LABELS[item]}
@@ -531,14 +535,13 @@ function CreateUserModal({ onClose }: { onClose: () => void }) {
           label="Temporary password"
           htmlFor="new-user-password"
           error={errors.temporary_password?.message}
-          hint="8+ characters with uppercase, lowercase, number, and special character."
+          hint="Default: JatayuTEST1#. The user must change it at first sign-in."
           required
         >
           <Input
             id="new-user-password"
             type="text"
             autoComplete="new-password"
-            placeholder="e.g. Welcome@2026"
             {...register("temporary_password")}
           />
         </Field>
@@ -568,7 +571,7 @@ function EditUserModal({
     defaultValues: {
       name: user.name,
       role: user.role,
-      department: user.department ?? "",
+      department: (user.department ?? "") as Department,
       department_other: user.department_other ?? "",
       is_active: user.is_active,
     },
@@ -581,7 +584,7 @@ function EditUserModal({
         method: "PATCH",
         body: JSON.stringify({
           ...values,
-          department: values.department || null,
+          department: values.department,
           department_other:
             values.department === "other"
               ? values.department_other.trim()
@@ -641,9 +644,12 @@ function EditUserModal({
             label="Department"
             htmlFor="edit-user-department"
             error={errors.department?.message}
+            required
           >
             <Select id="edit-user-department" {...register("department")}>
-              <option value="">Not assigned</option>
+              <option value="" disabled>
+                Select department
+              </option>
               {DEPARTMENT_OPTIONS.map((item) => (
                 <option key={item} value={item}>
                   {DEPARTMENT_LABELS[item]}

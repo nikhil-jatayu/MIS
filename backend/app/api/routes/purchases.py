@@ -8,10 +8,12 @@ from app.core.deps import AdminUser, CurrentUser, DatabaseSession, Pagination
 from app.models.enums import PurchaseRequestStatus
 from app.schemas.common import Page
 from app.schemas.purchase import (
+    PurchaseRequestApprove,
     PurchaseRequestCreate,
     PurchaseRequestOrder,
     PurchaseRequestRead,
     PurchaseRequestReject,
+    PurchaseRequestShortageCreate,
 )
 from app.services import purchase_service
 
@@ -29,6 +31,23 @@ def create_purchase_request(
     actor: CurrentUser,
 ) -> PurchaseRequestRead:
     request = purchase_service.create_request(
+        db, actor=actor, project_id=project_id, payload=payload
+    )
+    return PurchaseRequestRead.model_validate(request)
+
+
+@project_router.post(
+    "/{project_id}/purchase-requests/shortages",
+    response_model=PurchaseRequestRead,
+    status_code=201,
+)
+def create_shortage_purchase_request(
+    project_id: UUID,
+    payload: PurchaseRequestShortageCreate,
+    db: DatabaseSession,
+    actor: CurrentUser,
+) -> PurchaseRequestRead:
+    request = purchase_service.create_shortage_request(
         db, actor=actor, project_id=project_id, payload=payload
     )
     return PurchaseRequestRead.model_validate(request)
@@ -52,13 +71,28 @@ def list_purchase_requests(
     )
 
 
+@router.get("/{request_id}", response_model=PurchaseRequestRead)
+def get_purchase_request(
+    request_id: UUID,
+    db: DatabaseSession,
+    actor: CurrentUser,
+) -> PurchaseRequestRead:
+    return purchase_service.get_request_detail(db, actor=actor, request_id=request_id)
+
+
 @router.post("/{request_id}/approve", response_model=PurchaseRequestRead)
 def approve_purchase_request(
     request_id: UUID,
     db: DatabaseSession,
     actor: AdminUser,
+    payload: PurchaseRequestApprove | None = None,
 ) -> PurchaseRequestRead:
-    request = purchase_service.approve_request(db, actor=actor, request_id=request_id)
+    request = purchase_service.approve_request(
+        db,
+        actor=actor,
+        request_id=request_id,
+        review_note=payload.review_note if payload else None,
+    )
     return PurchaseRequestRead.model_validate(request)
 
 

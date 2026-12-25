@@ -1,16 +1,20 @@
 "use client";
 
-import { X } from "lucide-react";
+import { Check, ChevronDown, Search, X } from "lucide-react";
 import {
   createContext,
   forwardRef,
   useContext,
   useEffect,
   useId,
+  useMemo,
+  useRef,
+  useState,
   useSyncExternalStore,
   type ButtonHTMLAttributes,
   type HTMLAttributes,
   type InputHTMLAttributes,
+  type KeyboardEvent as ReactKeyboardEvent,
   type ReactNode,
   type SelectHTMLAttributes,
   type TextareaHTMLAttributes,
@@ -79,6 +83,177 @@ export const Select = forwardRef<
     </select>
   );
 });
+
+export interface SearchableSelectOption {
+  value: string;
+  label: string;
+  disabled?: boolean;
+}
+
+export function SearchableSelect({
+  id,
+  name,
+  value,
+  onChange,
+  options,
+  placeholder = "Select an option",
+  searchPlaceholder = "Search…",
+  emptyMessage = "No matching options",
+  disabled = false,
+  className,
+}: {
+  id?: string;
+  name?: string;
+  value: string;
+  onChange: (value: string) => void;
+  options: SearchableSelectOption[];
+  placeholder?: string;
+  searchPlaceholder?: string;
+  emptyMessage?: string;
+  disabled?: boolean;
+  className?: string;
+}) {
+  const [open, setOpen] = useState(false);
+  const [query, setQuery] = useState("");
+  const containerRef = useRef<HTMLDivElement>(null);
+  const searchRef = useRef<HTMLInputElement>(null);
+  const selected = options.find((option) => option.value === value);
+  const filtered = useMemo(() => {
+    const term = query.trim().toLowerCase();
+    if (!term) return options;
+    return options.filter((option) => option.label.toLowerCase().includes(term));
+  }, [options, query]);
+
+  useEffect(() => {
+    if (!open) return;
+    const handlePointerDown = (event: MouseEvent) => {
+      if (!containerRef.current?.contains(event.target as Node)) {
+        setOpen(false);
+        setQuery("");
+      }
+    };
+    document.addEventListener("mousedown", handlePointerDown);
+    return () => document.removeEventListener("mousedown", handlePointerDown);
+  }, [open]);
+
+  useEffect(() => {
+    if (!open) return;
+    const handle = window.setTimeout(() => searchRef.current?.focus(), 0);
+    return () => window.clearTimeout(handle);
+  }, [open]);
+
+  function close() {
+    setOpen(false);
+    setQuery("");
+  }
+
+  function choose(option: SearchableSelectOption) {
+    if (option.disabled) return;
+    onChange(option.value);
+    close();
+  }
+
+  function handleKeyDown(event: ReactKeyboardEvent<HTMLDivElement>) {
+    if (event.key === "Escape") {
+      if (!open) return;
+      event.preventDefault();
+      event.stopPropagation();
+      close();
+    } else if (event.key === "Enter" && event.target === searchRef.current) {
+      const firstAvailable = filtered.find((option) => !option.disabled);
+      if (firstAvailable) {
+        event.preventDefault();
+        choose(firstAvailable);
+      }
+    }
+  }
+
+  return (
+    <div
+      ref={containerRef}
+      className={cn("relative", className)}
+      onKeyDown={handleKeyDown}
+    >
+      <button
+        type="button"
+        id={id}
+        name={name}
+        disabled={disabled}
+        onClick={() => {
+          if (open) {
+            close();
+          } else {
+            setQuery("");
+            setOpen(true);
+          }
+        }}
+        aria-haspopup="listbox"
+        aria-expanded={open}
+        className={cn(
+          "flex h-10 w-full items-center justify-between gap-2 rounded-lg border border-slate-300 bg-white px-3 text-left text-sm shadow-sm outline-none transition focus:border-[#0f5c73] focus:ring-2 focus:ring-[#0f5c73]/15 disabled:cursor-not-allowed disabled:bg-slate-50 disabled:text-slate-500",
+          selected ? "text-slate-900" : "text-slate-400",
+        )}
+      >
+        <span className="truncate">{selected ? selected.label : placeholder}</span>
+        <ChevronDown
+          className={cn(
+            "h-4 w-4 shrink-0 text-slate-400 transition",
+            open && "rotate-180",
+          )}
+        />
+      </button>
+      {open ? (
+        <div className="absolute z-30 mt-1 w-full rounded-lg border border-slate-200 bg-white p-1.5 shadow-xl">
+          <div className="relative mb-1">
+            <Search className="pointer-events-none absolute top-2.5 left-2.5 h-3.5 w-3.5 text-slate-400" />
+            <input
+              ref={searchRef}
+              value={query}
+              onChange={(event) => setQuery(event.target.value)}
+              placeholder={searchPlaceholder}
+              aria-label={searchPlaceholder}
+              className="h-8 w-full rounded-md border border-slate-200 bg-slate-50 pr-2 pl-8 text-xs text-slate-900 outline-none focus:border-[#0f5c73] focus:bg-white"
+            />
+          </div>
+          <div role="listbox" className="max-h-56 overflow-y-auto">
+            {filtered.length === 0 ? (
+              <p className="px-2 py-3 text-center text-xs text-slate-500">
+                {emptyMessage}
+              </p>
+            ) : (
+              filtered.map((option) => {
+                const isSelected = option.value === value;
+                return (
+                  <button
+                    key={option.value}
+                    type="button"
+                    role="option"
+                    aria-selected={isSelected}
+                    disabled={option.disabled}
+                    onClick={() => choose(option)}
+                    className={cn(
+                      "flex w-full items-center justify-between gap-2 rounded-md px-2.5 py-2 text-left text-xs transition",
+                      option.disabled
+                        ? "cursor-not-allowed text-slate-300"
+                        : isSelected
+                          ? "bg-sky-50 font-semibold text-[#0f5c73]"
+                          : "text-slate-700 hover:bg-slate-50",
+                    )}
+                  >
+                    <span className="truncate">{option.label}</span>
+                    {isSelected ? (
+                      <Check className="h-3.5 w-3.5 shrink-0" />
+                    ) : null}
+                  </button>
+                );
+              })
+            )}
+          </div>
+        </div>
+      ) : null}
+    </div>
+  );
+}
 
 export const Textarea = forwardRef<
   HTMLTextAreaElement,

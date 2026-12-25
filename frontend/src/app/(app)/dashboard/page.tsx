@@ -15,8 +15,8 @@ import {
   FolderKanban,
   PackageOpen,
   Plus,
-  Settings,
   ShieldAlert,
+  ShieldCheck,
   ShoppingCart,
   Users,
   Wrench,
@@ -38,14 +38,15 @@ import {
 } from "@/components/ui";
 import { apiFetch, errorMessage } from "@/lib/api";
 import { useAuth } from "@/lib/auth";
-import type { DashboardSummary } from "@/lib/types";
+import type { DashboardSummary, Project, ProjectStatus } from "@/lib/types";
 import {
   buttonClass,
   cn,
+  departmentLabel,
   formatDate,
   formatDateTime,
+  pluralise,
   PROJECT_STATUS_LABELS,
-  ROLE_LABELS,
 } from "@/lib/utils";
 
 interface StatDefinition {
@@ -91,7 +92,13 @@ export default function DashboardPage() {
     );
   }
 
-  const { stats, recent_projects, recent_alerts, production } = query.data;
+  const {
+    stats,
+    recent_projects,
+    recent_alerts,
+    production,
+    department_progress,
+  } = query.data;
   const roleCopy = {
     SUPER_ADMIN: {
       eyebrow: "Executive overview",
@@ -193,11 +200,11 @@ export default function DashboardPage() {
         href: "/purchases?status=PENDING",
       },
       {
-        label: "In testing",
-        value: stats.in_testing,
+        label: "Testing",
+        value: stats.testing,
         icon: ClipboardList,
         tone: "bg-violet-50 text-violet-700",
-        href: "/projects?status=IN_TESTING",
+        href: "/projects?status=TESTING",
       },
       {
         label: "Awaiting delivery",
@@ -244,11 +251,18 @@ export default function DashboardPage() {
         href: "/projects?status=IN_PRODUCTION",
       },
       {
-        label: "In testing",
-        value: stats.in_testing,
+        label: "Testing",
+        value: stats.testing,
         icon: ClipboardList,
         tone: "bg-violet-50 text-violet-700",
-        href: "/projects?status=IN_TESTING",
+        href: "/projects?status=TESTING",
+      },
+      {
+        label: "R&D in progress",
+        value: stats.rnd_in_progress,
+        icon: Activity,
+        tone: "bg-lime-50 text-lime-700",
+        href: "/projects?status=IN_PROGRESS",
       },
       {
         label: "Ready for production",
@@ -267,27 +281,6 @@ export default function DashboardPage() {
     ],
   };
 
-  const quickLinks: Record<typeof user.role, { href: string; label: string; description: string; icon: LucideIcon }[]> = {
-    SUPER_ADMIN: [
-      { href: "/projects/new", label: "Create project", description: "Order intake and BOM check", icon: Plus },
-      { href: "/users", label: "Manage users", description: "Roles and access", icon: Users },
-      { href: "/settings", label: "Time Counter", description: "Alert thresholds", icon: Settings },
-      { href: "/audit", label: "Audit trail", description: "Trace all changes", icon: ShieldAlert },
-    ],
-    ADMIN: [
-      { href: "/projects/new", label: "Create project", description: "Order intake and BOM check", icon: Plus },
-      { href: "/purchases?status=PENDING", label: "Approve purchases", description: "Review pending requests", icon: ShoppingCart },
-      { href: "/projects?status=IN_PRODUCTION", label: "Production queue", description: "Move projects forward", icon: Wrench },
-      { href: "/projects?status=IN_TESTING", label: "Testing queue", description: "QA and sign-off", icon: ClipboardList },
-    ],
-    USER: [
-      { href: "/projects?assigned=1", label: "My projects", description: "Log progress and updates", icon: FolderKanban },
-      { href: "/purchases", label: "My requests", description: "Track purchase requests", icon: ShoppingCart },
-      { href: "/alerts", label: "My alerts", description: "Deadline notifications", icon: BellRing },
-      { href: "/inventory", label: "Inventory", description: "Check availability", icon: Boxes },
-    ],
-  };
-
   return (
     <div className="animate-rise-in">
       <PageHeader
@@ -296,7 +289,10 @@ export default function DashboardPage() {
         description={roleCopy.description}
         actions={
           user.role === "USER" ? (
-            <Link href="/projects?assigned=1" className={buttonClass("primary")}>
+            <Link
+              href="/projects?assigned=1"
+              className={buttonClass("primary")}
+            >
               View my projects
               <ArrowRight className="h-4 w-4" />
             </Link>
@@ -356,7 +352,8 @@ export default function DashboardPage() {
               No production entries this month
             </p>
             <p className="mt-1 text-[11px] text-slate-500">
-              Production quantities and quality indicators will appear here after entries are recorded.
+              Production quantities and quality indicators will appear here
+              after entries are recorded.
             </p>
           </div>
         ) : (
@@ -365,11 +362,19 @@ export default function DashboardPage() {
               <thead className="bg-slate-50 text-[10px] tracking-wide text-slate-500 uppercase">
                 <tr>
                   <th className="px-5 py-3 font-semibold">Unit</th>
-                  <th className="px-4 py-3 text-right font-semibold">Entries</th>
-                  <th className="px-4 py-3 text-right font-semibold">Planned</th>
+                  <th className="px-4 py-3 text-right font-semibold">
+                    Entries
+                  </th>
+                  <th className="px-4 py-3 text-right font-semibold">
+                    Planned
+                  </th>
                   <th className="px-4 py-3 text-right font-semibold">Actual</th>
-                  <th className="px-4 py-3 text-right font-semibold">First-pass yield</th>
-                  <th className="px-5 py-3 text-right font-semibold">Rework rate</th>
+                  <th className="px-4 py-3 text-right font-semibold">
+                    First-pass yield
+                  </th>
+                  <th className="px-5 py-3 text-right font-semibold">
+                    Rework rate
+                  </th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
@@ -401,6 +406,49 @@ export default function DashboardPage() {
         )}
       </Card>
 
+      <Card className="mt-6">
+        <CardHeader
+          title="Department progress"
+          description="Overall completed / received quantities across active production stages"
+        />
+        {department_progress.length === 0 ? (
+          <div className="px-5 py-6 text-center">
+            <Factory className="mx-auto h-5 w-5 text-slate-300" />
+            <p className="mt-2 text-xs font-semibold text-slate-700">
+              No active production stages yet
+            </p>
+            <p className="mt-1 text-[11px] text-slate-500">
+              Department quantities will appear here after production projects
+              start.
+            </p>
+          </div>
+        ) : (
+          <div className="grid gap-3 p-4 sm:grid-cols-2 xl:grid-cols-3">
+            {department_progress.map((item) => (
+              <div
+                key={item.department}
+                className="rounded-lg border border-slate-100 bg-slate-50/60 p-3"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <p className="text-xs font-semibold text-slate-800">
+                    {departmentLabel(item.department)}
+                  </p>
+                  <p className="text-xs font-bold text-slate-700">
+                    {item.progress_percent}%
+                  </p>
+                </div>
+                <ProgressBar value={item.progress_percent} className="mt-2" />
+                <p className="mt-1.5 text-[11px] text-slate-500">
+                  {formatProductionQuantity(item.quantity_completed)} /{" "}
+                  {formatProductionQuantity(item.quantity_received)} units ·{" "}
+                  {pluralise(item.project_count ?? 0, "project")}
+                </p>
+              </div>
+            ))}
+          </div>
+        )}
+      </Card>
+
       <div className="mt-6 grid gap-6 xl:grid-cols-[1.45fr_1fr]">
         <Card>
           <CardHeader
@@ -427,7 +475,10 @@ export default function DashboardPage() {
               }
               action={
                 user.role !== "USER" ? (
-                  <Link href="/projects/new" className={buttonClass("primary", "sm")}>
+                  <Link
+                    href="/projects/new"
+                    className={buttonClass("primary", "sm")}
+                  >
                     <Plus className="h-3.5 w-3.5" />
                     Create project
                   </Link>
@@ -451,13 +502,15 @@ export default function DashboardPage() {
                     </div>
                     <p className="mt-1 text-[11px] text-slate-500">
                       {project.members.length} assigned ·{" "}
-                      {project.end_date ? `Due ${formatDate(project.end_date)}` : "No deadline"}
+                      {project.end_date
+                        ? `Due ${formatDate(project.end_date)}`
+                        : "No deadline"}
                     </p>
                   </div>
                   <div className="w-28">
                     <div className="mb-1 flex items-center justify-between text-[10px] text-slate-500">
                       <span>{project.progress_percent}%</span>
-                      <span>{project.shortage_count ? "Shortage" : "Ready"}</span>
+                      <span>{projectReadinessLabel(project)}</span>
                     </div>
                     <ProgressBar value={project.progress_percent} />
                   </div>
@@ -513,30 +566,6 @@ export default function DashboardPage() {
               </div>
             )}
           </Card>
-
-          <Card>
-            <CardHeader title="Quick actions" description={`Signed in as ${ROLE_LABELS[user.role]}`} />
-            <div className="grid gap-2 p-4 sm:grid-cols-2">
-              {quickLinks[user.role].map((link) => {
-                const Icon = link.icon;
-                return (
-                  <Link
-                    key={`${link.href}-${link.label}`}
-                    href={link.href}
-                    className="rounded-lg border border-slate-200 p-3 transition hover:border-teal-300 hover:bg-teal-50/40"
-                  >
-                    <Icon className="h-4 w-4 text-[#0f5c73]" />
-                    <p className="mt-2 text-xs font-semibold text-slate-900">
-                      {link.label}
-                    </p>
-                    <p className="mt-0.5 text-[10px] leading-4 text-slate-500">
-                      {link.description}
-                    </p>
-                  </Link>
-                );
-              })}
-            </div>
-          </Card>
         </div>
       </div>
 
@@ -545,15 +574,61 @@ export default function DashboardPage() {
           title="Project pipeline"
           description="Snapshot of projects by current workflow stage"
         />
-        <div className="grid gap-3 p-4 sm:grid-cols-2 lg:grid-cols-5">
+        <div className="grid gap-3 p-4 sm:grid-cols-2 lg:grid-cols-4 xl:grid-cols-6">
           {(
             [
-              { status: "PENDING_INVENTORY", count: stats.pending_inventory, icon: CircleDashed },
-              { status: "READY_FOR_PRODUCTION", count: stats.ready_for_production, icon: PackageOpen },
-              { status: "AWAITING_DELIVERY", count: stats.awaiting_delivery, icon: AlertTriangle },
-              { status: "IN_PRODUCTION", count: stats.in_production, icon: Wrench },
-              { status: "IN_TESTING", count: stats.in_testing, icon: ClipboardList },
-            ] as const
+              {
+                status: "BOM_VERIFICATION",
+                count: stats.bom_verification,
+                icon: CircleDashed,
+              },
+              {
+                status: "BOM_PREPARATION",
+                count: stats.bom_preparation,
+                icon: ClipboardList,
+              },
+              {
+                status: "PENDING_INVENTORY",
+                count: stats.pending_inventory,
+                icon: Clock3,
+              },
+              {
+                status: "READY_FOR_PRODUCTION",
+                count: stats.ready_for_production,
+                icon: PackageOpen,
+              },
+              {
+                status: "AWAITING_DELIVERY",
+                count: stats.awaiting_delivery,
+                icon: AlertTriangle,
+              },
+              {
+                status: "IN_PRODUCTION",
+                count: stats.in_production,
+                icon: Wrench,
+              },
+              { status: "TESTING", count: stats.testing, icon: ClipboardList },
+              { status: "QUALITY", count: stats.quality, icon: ShieldCheck },
+              { status: "DISPATCH", count: stats.dispatch, icon: Boxes },
+              {
+                status: "IN_PROGRESS",
+                count: stats.rnd_in_progress,
+                icon: Activity,
+              },
+              ...(stats.in_testing > 0
+                ? [
+                    {
+                      status: "IN_TESTING" as const,
+                      count: stats.in_testing,
+                      icon: ClipboardList,
+                    },
+                  ]
+                : []),
+            ] satisfies {
+              status: ProjectStatus;
+              count: number;
+              icon: LucideIcon;
+            }[]
           ).map(({ status, count, icon: Icon }) => (
             <Link
               key={status}
@@ -568,7 +643,9 @@ export default function DashboardPage() {
                   {count}
                 </p>
                 <p className="text-[10px] text-slate-500">
-                  {PROJECT_STATUS_LABELS[status]}
+                  {status === "IN_PROGRESS"
+                    ? "R&D in progress"
+                    : PROJECT_STATUS_LABELS[status]}
                 </p>
               </div>
             </Link>
@@ -608,6 +685,14 @@ function DashboardMetric({
   );
 }
 
+function projectReadinessLabel(project: Project) {
+  if (project.type === "RND") {
+    return project.assignee ? project.assignee.name.split(" ")[0] : "R&D";
+  }
+  if (project.bom_lines.length === 0) return "No BOM";
+  return project.shortage_count ? "Shortage" : "Ready";
+}
+
 function formatProductionQuantity(value: number) {
   return new Intl.NumberFormat("en-IN", {
     maximumFractionDigits: 3,
@@ -628,9 +713,16 @@ function StatCard({ stat }: { stat: StatDefinition }) {
           <p className="mt-1 text-2xl font-bold tracking-tight text-slate-900">
             {stat.value}
           </p>
-          {stat.hint ? <p className="mt-0.5 text-[10px] text-slate-400">{stat.hint}</p> : null}
+          {stat.hint ? (
+            <p className="mt-0.5 text-[10px] text-slate-400">{stat.hint}</p>
+          ) : null}
         </div>
-        <span className={cn("flex h-9 w-9 items-center justify-center rounded-lg", stat.tone)}>
+        <span
+          className={cn(
+            "flex h-9 w-9 items-center justify-center rounded-lg",
+            stat.tone,
+          )}
+        >
           <Icon className="h-4 w-4" />
         </span>
       </div>

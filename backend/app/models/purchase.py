@@ -10,6 +10,7 @@ from sqlalchemy import (
     ForeignKey,
     Integer,
     Text,
+    UniqueConstraint,
     Uuid,
 )
 from sqlalchemy.orm import Mapped, mapped_column, relationship
@@ -31,10 +32,11 @@ class PurchaseRequest(TimestampMixin, Base):
     project_id: Mapped[uuid.UUID] = mapped_column(
         Uuid, ForeignKey("projects.id", ondelete="CASCADE"), nullable=False, index=True
     )
-    item_id: Mapped[uuid.UUID] = mapped_column(
-        Uuid, ForeignKey("inventory_items.id", ondelete="RESTRICT"), nullable=False, index=True
+    # Legacy single-item fields. Consolidated requests leave these empty and use items.
+    item_id: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid, ForeignKey("inventory_items.id", ondelete="RESTRICT"), nullable=True, index=True
     )
-    quantity: Mapped[int] = mapped_column(Integer, nullable=False)
+    quantity: Mapped[int | None] = mapped_column(Integer, nullable=True)
     requested_by: Mapped[uuid.UUID] = mapped_column(
         Uuid, ForeignKey("users.id", ondelete="RESTRICT"), nullable=False, index=True
     )
@@ -54,7 +56,12 @@ class PurchaseRequest(TimestampMixin, Base):
     delivered_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
     project: Mapped["Project"] = relationship(lazy="raise")
-    item: Mapped["InventoryItem"] = relationship(lazy="raise")
+    item: Mapped["InventoryItem | None"] = relationship(lazy="raise")
+    items: Mapped[list["PurchaseRequestItem"]] = relationship(
+        back_populates="request",
+        cascade="all, delete-orphan",
+        lazy="raise",
+    )
     requester: Mapped["User"] = relationship(foreign_keys=[requested_by], lazy="raise")
     approver: Mapped["User | None"] = relationship(foreign_keys=[approved_by], lazy="raise")
 
@@ -62,3 +69,30 @@ class PurchaseRequest(TimestampMixin, Base):
 
     def __repr__(self) -> str:  # pragma: no cover
         return f"<PurchaseRequest {self.id} {self.status}>"
+
+
+class PurchaseRequestItem(Base):
+    __tablename__ = "purchase_request_items"
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+    purchase_request_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid,
+        ForeignKey("purchase_requests.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    item_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("inventory_items.id", ondelete="RESTRICT"), nullable=False, index=True
+    )
+    quantity: Mapped[int] = mapped_column(Integer, nullable=False)
+
+    request: Mapped["PurchaseRequest"] = relationship(back_populates="items", lazy="raise")
+    item: Mapped["InventoryItem"] = relationship(lazy="raise")
+
+    __table_args__ = (
+        UniqueConstraint("purchase_request_id", "item_id", name="uq_purchase_request_item"),
+        CheckConstraint("quantity > 0", name="purchase_request_item_quantity_positive"),
+    )
+
+    def __repr__(self) -> str:  # pragma: no cover
+        return f"<PurchaseRequestItem {self.id} {self.item_id} x{self.quantity}>"

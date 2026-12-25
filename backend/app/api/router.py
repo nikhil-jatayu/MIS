@@ -8,6 +8,7 @@ from app.api.routes import (
     attachments,
     audit,
     auth,
+    boms,
     dashboard,
     inventory,
     operations_reports,
@@ -24,6 +25,7 @@ api_router = APIRouter()
 api_router.include_router(auth.router)
 api_router.include_router(users.router)
 api_router.include_router(inventory.router)
+api_router.include_router(boms.router)
 api_router.include_router(projects.router)
 api_router.include_router(purchases.router)
 api_router.include_router(purchases.project_router)

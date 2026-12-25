@@ -122,6 +122,7 @@ accounts, settings rows, and never resets an existing password.
 | View all projects and dashboard | ✓ | ✓ | ✓ |
 | Create projects, set deadlines, assign people | ✓ | ✓ | — |
 | Manage inventory | ✓ | ✓ | — |
+| Allocate inventory to project BOMs | ✓ | ✓ | Store department only |
 | Raise purchase requests | ✓ | ✓ | ✓ (assigned projects) |
 | Approve / reject / order / receive requests | ✓ | ✓ | — |
 | Log progress | ✓ | ✓ | ✓ (assigned projects) |
@@ -133,16 +134,25 @@ accounts, settings rows, and never resets an existing password.
 ## Main workflows
 
 1. **Order intake** — an Admin creates a project with type, priority, dates,
-   BOM, and team. Inventory is checked atomically on save.
-2. **Inventory readiness** — a fully available BOM is allocated and the project
-   moves to `READY_FOR_PRODUCTION`. Shortages keep it in `PENDING_INVENTORY`
-   and expose one-click purchase requests.
-3. **Procurement** — purchase requests move through `PENDING → APPROVED or
-   REJECTED → ORDERED → DELIVERED`. Ordering pauses the project in
-   `AWAITING_DELIVERY` with a delay reason; delivery re-checks and allocates
-   stock automatically.
-4. **Production and testing** — Admin starts production, assigns a tester, and
-   the tester records pass/fail with a note. Admin then completes the project.
+   BOM, and team. Creation queues Production projects for manual Store
+   allocation; nothing is reserved automatically.
+2. **Manual inventory allocation** — only Store personnel and Admins allocate
+   available stock to Production BOMs. The system calculates the maximum
+   producible units from the limiting component and supports whole-unit or
+   explicit partial allocation. Partial allocation leaves the project in
+   `PENDING_INVENTORY` while production can start for the allocated units; full
+   allocation moves it to `READY_FOR_PRODUCTION`.
+3. **Procurement** — shortage requests cover only the net remaining quantity
+   after allocated stock, free inventory, and open requests. Requests move
+   through `PENDING → APPROVED or REJECTED → ORDERED → DELIVERED`. Ordering
+   pauses unstarted projects in `AWAITING_DELIVERY` with a delay reason.
+   Delivery adds stock to free inventory only; Store/Admin allocation is still
+   required, and production already in progress is not paused.
+4. **Production and testing** — Admin starts production for the allocated
+   units. Each department logs quantity-tracked stages (Store, Production,
+   Testing, Quality, Dispatch); partial batches leave the project at `DISPATCH`
+   until the full quantity is completed, and later allocations extend the
+   Store stage for the remaining units.
 5. **Progress** — assigned users append notes and a progress percentage. The
    progress log is append-only.
 6. **Time Counter** — a scheduled job evaluates pending projects against the
@@ -194,12 +204,17 @@ cd backend
 
 The API suite covers authentication and users, projects and inventory, progress
 and testing and attachments, alerts and audit, plus full lifecycle workflow
-tests (`tests/test_full_workflow.py`) that cover:
+tests (`tests/test_full_workflow.py`) and manual allocation tests
+(`tests/test_manual_inventory_allocation.py`) that cover:
 
-- a fully stocked BOM that is allocated on creation, refuses unnecessary
+- a fully stocked BOM that Store allocates manually, refuses unnecessary
   purchase requests, and moves through production, testing, and sign-off;
-- a partial/empty BOM that raises purchase requests, is approved, ordered with
-  a delay reason, received, automatically allocated, retested, and completed;
+- partial allocation for the maximum producible units, procurement of only the
+  net remaining shortages, partial production, delivery without automatic
+  allocation, and completing the remaining units after a second allocation;
+- no automatic allocation on inventory restock or purchase delivery,
+  Store/Admin-only allocation authorization, and capping to prevent
+  over-allocation and duplicate purchase requests;
 - Time Counter generation, recipient selection, duplicate suppression, unread
   counts, and read state inside the same workflow;
 - rejection/replacement requests, BOM locking, role restrictions, and audit
@@ -232,12 +247,13 @@ Set `PLAYWRIGHT_API_URL` when the API is not reachable at
 Playwright creates three temporary accounts (`e2e.superadmin@jatayues.com`,
 `e2e.member@jatayues.com`, and `e2e.forced@jatayues.com`), exercises sign-in,
 every management section, project creation, the forced password change, and the
-role gate. It also drives a complete shortage workflow through the UI: raise a
-purchase request from the project page, approve it, mark it ordered with a delay
-reason, receive it, verify the project returns to ready, trigger the Time
-Counter, and assert the deadline alert. Cleanup removes those accounts, any
-`E2E ` projects, and `E2E-` inventory items. The fixture refuses to run
-when `ENVIRONMENT=production`.
+role gate. It also drives a complete shortage workflow through the UI: allocate
+available stock manually, raise a purchase request from the project page,
+approve it, mark it ordered with a delay reason, receive it, allocate the
+received stock from the project page, verify the project returns to ready,
+trigger the Time Counter, and assert the deadline alert. Cleanup removes those
+accounts, any `E2E ` projects, and `E2E-` inventory items. The fixture refuses
+to run when `ENVIRONMENT=production`.
 
 ## Operational notes
 

@@ -16,6 +16,8 @@ from sqlalchemy import (
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.db.base import Base
+from app.models.enums import ProductionStage
+from app.models.types import enum_type
 
 if TYPE_CHECKING:
     from app.models.project import Project
@@ -33,7 +35,12 @@ class ProgressLog(Base):
         Uuid, ForeignKey("users.id", ondelete="RESTRICT"), nullable=False, index=True
     )
     note: Mapped[str] = mapped_column(Text, nullable=False)
-    progress_percent: Mapped[int] = mapped_column(Integer, nullable=False)
+    progress_percent: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    stage: Mapped[ProductionStage | None] = mapped_column(
+        enum_type(ProductionStage, "production_stage", 30), nullable=True, index=True
+    )
+    quantity_completed: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    quantity_received: Mapped[int | None] = mapped_column(Integer, nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=func.now(), index=True
     )

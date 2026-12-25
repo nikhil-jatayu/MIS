@@ -9,11 +9,11 @@ from sqlalchemy import case, distinct, func, select
 from sqlalchemy.orm import Session, selectinload
 
 from app.core.errors import UnprocessableError
-from app.models.enums import ACTIVE_PROJECT_STATUSES, ProjectStatus, UserRole
+from app.models.enums import ACTIVE_PROJECT_STATUSES, Department, ProjectStatus, UserRole
 from app.models.inventory import InventoryItem
 from app.models.progress import ProgressLog
 from app.models.project import Project, ProjectBOM, ProjectMember
-from app.models.purchase import PurchaseRequest
+from app.models.purchase import PurchaseRequest, PurchaseRequestItem
 from app.models.user import User
 from app.schemas.operations_reporting import (
     CountBreakdown,
@@ -100,7 +100,9 @@ def _project_report(
     )
     overdue_count = int(
         db.scalar(
-            select(func.count()).select_from(Project).where(
+            select(func.count())
+            .select_from(Project)
+            .where(
                 Project.id.in_(select(project_ids.c.id)),
                 Project.status != ProjectStatus.COMPLETED,
                 Project.end_date.is_not(None),
@@ -111,7 +113,9 @@ def _project_report(
     )
     progress_updates = int(
         db.scalar(
-            select(func.count()).select_from(ProgressLog).where(
+            select(func.count())
+            .select_from(ProgressLog)
+            .where(
                 ProgressLog.project_id.in_(select(project_ids.c.id)),
                 ProgressLog.created_at >= start,
                 ProgressLog.created_at < end_exclusive,
@@ -297,6 +301,7 @@ def _purchase_report(
         .options(
             selectinload(PurchaseRequest.project),
             selectinload(PurchaseRequest.item),
+            selectinload(PurchaseRequest.items).selectinload(PurchaseRequestItem.item),
             selectinload(PurchaseRequest.requester),
         )
         .where(
@@ -308,7 +313,7 @@ def _purchase_report(
         statement = statement.where(PurchaseRequest.project_id == project_id)
     if purchase_status:
         statement = statement.where(PurchaseRequest.status == purchase_status)
-    if actor.role == UserRole.USER:
+    if actor.role == UserRole.USER and actor.department != Department.STORE:
         statement = statement.where(
             (PurchaseRequest.requested_by == actor.id)
             | PurchaseRequest.project.has(Project.members.any(ProjectMember.user_id == actor.id))
@@ -330,7 +335,7 @@ def _purchase_report(
         status_statement = status_statement.where(PurchaseRequest.project_id == project_id)
     if purchase_status:
         status_statement = status_statement.where(PurchaseRequest.status == purchase_status)
-    if actor.role == UserRole.USER:
+    if actor.role == UserRole.USER and actor.department != Department.STORE:
         status_statement = status_statement.where(
             (PurchaseRequest.requested_by == actor.id)
             | PurchaseRequest.project.has(Project.members.any(ProjectMember.user_id == actor.id))
@@ -344,16 +349,6 @@ def _purchase_report(
     delivery_days: list[float] = []
     request_items: list[PurchaseRequestReportRow] = []
     for request in rows:
-        key = request.item.sku
-        if key not in by_item:
-            by_item[key] = {
-                "sku": key,
-                "item_name": request.item.name,
-                "request_count": 0,
-                "requested_quantity": 0,
-            }
-        by_item[key]["request_count"] += 1
-        by_item[key]["requested_quantity"] += int(request.quantity)
         if request.approved_at:
             approval_hours.append(
                 max((request.approved_at - request.created_at).total_seconds() / 3600, 0.0)
@@ -362,21 +357,37 @@ def _purchase_report(
             delivery_days.append(
                 max((request.delivered_at - request.created_at).total_seconds() / 86400, 0.0)
             )
-        request_items.append(
-            PurchaseRequestReportRow(
-                id=request.id,
-                project_name=request.project.name,
-                item_name=request.item.name,
-                sku=request.item.sku,
-                quantity=int(request.quantity),
-                status=request.status.value,
-                requester_name=request.requester.name,
-                created_at=request.created_at,
-                approved_at=request.approved_at,
-                ordered_at=request.ordered_at,
-                delivered_at=request.delivered_at,
+        request_lines = [(line.item, line.quantity) for line in request.items]
+        if not request_lines and request.item is not None and request.quantity is not None:
+            request_lines = [(request.item, request.quantity)]
+        for request_item, quantity in request_lines:
+            if request_item is None:
+                continue
+            key = request_item.sku
+            if key not in by_item:
+                by_item[key] = {
+                    "sku": key,
+                    "item_name": request_item.name,
+                    "request_count": 0,
+                    "requested_quantity": 0,
+                }
+            by_item[key]["request_count"] += 1
+            by_item[key]["requested_quantity"] += int(quantity)
+            request_items.append(
+                PurchaseRequestReportRow(
+                    id=request.id,
+                    project_name=request.project.name,
+                    item_name=request_item.name,
+                    sku=request_item.sku,
+                    quantity=int(quantity),
+                    status=request.status.value,
+                    requester_name=request.requester.name,
+                    created_at=request.created_at,
+                    approved_at=request.approved_at,
+                    ordered_at=request.ordered_at,
+                    delivered_at=request.delivered_at,
+                )
             )
-        )
     capped_note = (
         " Detail, item breakdowns and average durations use the latest "
         f"{MAX_PURCHASE_ROWS} matching requests."

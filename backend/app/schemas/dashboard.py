@@ -7,7 +7,7 @@ from pydantic import Field
 from app.models.enums import UserRole
 from app.schemas.alert import AlertRead
 from app.schemas.common import ORMModel
-from app.schemas.project import ProjectRead
+from app.schemas.project import DepartmentProgressRead, ProjectRead
 
 
 class DashboardStats(ORMModel):
@@ -15,11 +15,17 @@ class DashboardStats(ORMModel):
     projects_active: int = 0
     projects_completed: int = 0
     projects_assigned: int = 0
+    bom_verification: int = 0
+    bom_preparation: int = 0
     pending_inventory: int = 0
     ready_for_production: int = 0
     awaiting_delivery: int = 0
     in_production: int = 0
     in_testing: int = 0
+    testing: int = 0
+    quality: int = 0
+    dispatch: int = 0
+    rnd_in_progress: int = 0
     pending_purchase_requests: int = 0
     unread_alerts: int = 0
     escalated_alerts: int = 0
@@ -54,3 +60,4 @@ class DashboardSummary(ORMModel):
     recent_projects: list[ProjectRead]
     recent_alerts: list[AlertRead]
     production: DashboardProductionSummary
+    department_progress: list[DepartmentProgressRead] = Field(default_factory=list)

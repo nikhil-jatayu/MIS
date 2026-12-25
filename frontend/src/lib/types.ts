@@ -1,19 +1,32 @@
 export type UserRole = "SUPER_ADMIN" | "ADMIN" | "USER";
 export type ProjectType = "RND" | "PRODUCTION";
 export type ProjectStatus =
+  | "BOM_VERIFICATION"
+  | "BOM_PREPARATION"
   | "PENDING_INVENTORY"
   | "READY_FOR_PRODUCTION"
   | "AWAITING_DELIVERY"
   | "IN_PRODUCTION"
-  | "IN_TESTING"
-  | "COMPLETED";
+  | "TESTING"
+  | "QUALITY"
+  | "DISPATCH"
+  | "COMPLETED"
+  | "IN_PROGRESS"
+  | "IN_TESTING";
+export type ProductionStage =
+  | "STORE"
+  | "PRODUCTION"
+  | "TESTING"
+  | "QUALITY"
+  | "DISPATCH";
 export type Priority = "LOW" | "MEDIUM" | "HIGH" | "CRITICAL";
 export type Department =
   | "management"
   | "R_D"
   | "production"
-  | "assembly"
   | "testing"
+  | "quality"
+  | "dispatch"
   | "store"
   | "other";
 export type PurchaseRequestStatus =
@@ -66,6 +79,67 @@ export interface InventoryItem {
   updated_at: string;
 }
 
+export interface BOMComponent {
+  id: string;
+  bom_id: string;
+  item: InventoryItem;
+  quantity_per_unit: number;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface BOMSummary {
+  id: string;
+  name: string;
+  description: string | null;
+}
+
+export interface BOM {
+  id: string;
+  name: string;
+  description: string | null;
+  created_by: string;
+  created_at: string;
+  updated_at: string;
+  creator: UserSummary;
+  components: BOMComponent[];
+}
+
+export interface BOMImportPreviewComponent {
+  sku: string;
+  name: string;
+  quantity_per_unit: number;
+  item_id: string | null;
+  quantity_available: number | null;
+  creates_inventory_item: boolean;
+}
+
+export interface BOMImportPreview {
+  bom_id: string | null;
+  name: string;
+  description: string | null;
+  components: BOMImportPreviewComponent[];
+}
+
+export type BOMHistoryChangeType = "ADDED" | "REMOVED" | "QUANTITY_CHANGED";
+
+export interface BOMHistoryChange {
+  change_type: BOMHistoryChangeType;
+  sku: string;
+  item_name: string | null;
+  previous_quantity: number | null;
+  quantity_per_unit: number | null;
+}
+
+export interface BOMHistoryEntry {
+  id: string;
+  action: string;
+  summary: string;
+  changes: BOMHistoryChange[];
+  actor: UserSummary | null;
+  created_at: string;
+}
+
 export interface ProjectMember {
   id: string;
   user: UserSummary;
@@ -78,6 +152,30 @@ export interface ProjectBomLine {
   quantity_required: number;
   quantity_allocated: number;
   quantity_shortage: number;
+}
+
+export interface ProjectStage {
+  id: string;
+  project_id: string;
+  stage: ProductionStage;
+  sequence: number;
+  department: Department;
+  quantity_received: number;
+  quantity_completed: number;
+  progress_percent: number;
+  quantity_remaining: number;
+  is_completed: boolean;
+  completed_at: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface DepartmentProgress {
+  department: Department;
+  quantity_received: number;
+  quantity_completed: number;
+  progress_percent: number;
+  project_count: number | null;
 }
 
 export interface Project {
@@ -96,6 +194,10 @@ export interface Project {
   created_by: string;
   status_changed_at: string;
   progress_percent: number;
+  bom_id: string | null;
+  quantity: number;
+  completed_quantity: number;
+  assignee_id: string | null;
   delay_reason: string | null;
   paused_from_status: ProjectStatus | null;
   test_result: TestResult | null;
@@ -109,10 +211,16 @@ export interface Project {
   tester: UserSummary | null;
   assigned_tester: UserSummary | null;
   estimate_setter: UserSummary | null;
+  bom: BOMSummary | null;
+  assignee: UserSummary | null;
   members: ProjectMember[];
   bom_lines: ProjectBomLine[];
+  stages: ProjectStage[];
+  department_progress: DepartmentProgress[];
   is_inventory_ready: boolean;
   shortage_count: number;
+  allocated_units: number;
+  max_producible_quantity: number;
   pending_days: number;
 }
 
@@ -123,11 +231,17 @@ export interface ProjectRef {
   type: ProjectType;
 }
 
+export interface PurchaseRequestItem {
+  id: string;
+  item: Pick<InventoryItem, "id" | "name" | "sku" | "quantity_available">;
+  quantity: number;
+}
+
 export interface PurchaseRequest {
   id: string;
   project_id: string;
-  item_id: string;
-  quantity: number;
+  item_id: string | null;
+  quantity: number | null;
   requested_by: string;
   status: PurchaseRequestStatus;
   reason: string | null;
@@ -139,7 +253,8 @@ export interface PurchaseRequest {
   created_at: string;
   updated_at: string;
   project: ProjectRef;
-  item: Pick<InventoryItem, "id" | "name" | "sku" | "quantity_available">;
+  item: Pick<InventoryItem, "id" | "name" | "sku" | "quantity_available"> | null;
+  items: PurchaseRequestItem[];
   requester: UserSummary;
   approver: UserSummary | null;
 }
@@ -149,7 +264,10 @@ export interface ProgressLog {
   project_id: string;
   user_id: string;
   note: string;
-  progress_percent: number;
+  progress_percent: number | null;
+  stage: ProductionStage | null;
+  quantity_completed: number | null;
+  quantity_received: number | null;
   created_at: string;
   user: UserSummary;
 }
@@ -203,11 +321,17 @@ export interface DashboardStats {
   projects_active: number;
   projects_completed: number;
   projects_assigned: number;
+  bom_verification: number;
+  bom_preparation: number;
   pending_inventory: number;
   ready_for_production: number;
   awaiting_delivery: number;
   in_production: number;
   in_testing: number;
+  testing: number;
+  quality: number;
+  dispatch: number;
+  rnd_in_progress: number;
   pending_purchase_requests: number;
   unread_alerts: number;
   escalated_alerts: number;
@@ -242,6 +366,7 @@ export interface DashboardSummary {
   recent_projects: Project[];
   recent_alerts: Alert[];
   production: DashboardProductionSummary;
+  department_progress: DepartmentProgress[];
 }
 
 export interface AlertRunResult {

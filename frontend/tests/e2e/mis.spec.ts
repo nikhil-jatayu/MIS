@@ -169,6 +169,15 @@ test.describe("authenticated MIS workspace", () => {
     expect(itemResponse.status()).toBe(201);
     const item = (await itemResponse.json()) as { id: string };
 
+    const bomResponse = await page.request.post(`${API_URL}/api/v1/boms`, {
+      data: {
+        name: `E2E BOM ${stamp}`,
+        components: [{ item_id: item.id, quantity_per_unit: 5 }],
+      },
+    });
+    expect(bomResponse.status()).toBe(201);
+    const bom = (await bomResponse.json()) as { id: string };
+
     const endDate = new Date();
     endDate.setDate(endDate.getDate() + 2);
     const projectResponse = await page.request.post(`${API_URL}/api/v1/projects`, {
@@ -179,8 +188,9 @@ test.describe("authenticated MIS workspace", () => {
         priority: "HIGH",
         start_date: new Date().toISOString().slice(0, 10),
         end_date: endDate.toISOString().slice(0, 10),
-        members: [{ user_id: me.id, department: "production" }],
-        bom: [{ item_id: item.id, quantity_required: 5 }],
+        members: [{ user_id: me.id }],
+        quantity: 1,
+        bom_id: bom.id,
       },
     });
     expect(projectResponse.status()).toBe(201);
@@ -190,7 +200,7 @@ test.describe("authenticated MIS workspace", () => {
     };
     expect(project.status).toBe("PENDING_INVENTORY");
 
-    // The shortage is raised from the project page in one click.
+    // Store allocates on-hand stock first, then raises one consolidated shortage request.
     await page.goto(`/projects/${project.id}`);
     await expect(
       page.getByRole("heading", { name: projectName, level: 1 }),
@@ -198,32 +208,73 @@ test.describe("authenticated MIS workspace", () => {
     await expect(
       page.getByText("Pending inventory", { exact: true }).first(),
     ).toBeVisible();
-    await page.getByRole("button", { name: "Request 3", exact: true }).click();
+    await page.getByRole("button", { name: "Allocate stock", exact: true }).click();
+    const allocateDialog = page.getByRole("dialog");
+    await allocateDialog.getByRole("spinbutton").fill("2");
+    await allocateDialog
+      .getByRole("button", { name: "Allocate selected stock" })
+      .click();
+    await expect(page.getByText("Stock allocation saved.")).toBeVisible();
+    await page
+      .getByRole("button", { name: "Request all shortages", exact: true })
+      .click();
+    const requestDialog = page.getByRole("dialog");
+    await requestDialog
+      .getByLabel("Request reason (optional)")
+      .fill("Remaining balance after on-hand allocation");
+    await requestDialog
+      .getByRole("button", { name: "Raise request" })
+      .click();
     await expect(
-      page.getByText("Purchase request raised for the full remaining shortage"),
+      page.getByText(
+        "Consolidated purchase request raised for 1 shortage component",
+      ),
     ).toBeVisible();
+    await page
+      .getByRole("button", { name: "View components" })
+      .click();
     await expect(page.getByText("3 requested", { exact: true })).toBeVisible();
+    await page.getByLabel("Close").click();
 
-    // Approve, order, and receive it from the procurement queue.
+    // Approve, order, and receive it from the request detail page.
     await page.goto("/purchases");
     const row = page.locator("tr").filter({ hasText: sku });
     await expect(row).toBeVisible();
+    await row.getByRole("link", { name: "Open" }).click();
 
-    await row.getByRole("button", { name: "Approve", exact: true }).click();
+    await expect(
+      page.getByText("Remaining balance after on-hand allocation"),
+    ).toBeVisible();
+    await page.getByRole("button", { name: "Approve", exact: true }).click();
+    await page
+      .getByLabel("Review note (optional)")
+      .fill("Validated against the production schedule");
     await page.getByRole("button", { name: "Approve request" }).click();
-    await expect(row.getByText("Approved", { exact: true })).toBeVisible();
+    await expect(page.getByText("Approved — ready to order")).toBeVisible();
+    await expect(
+      page.getByText("Validated against the production schedule"),
+    ).toBeVisible();
 
-    await row.getByRole("button", { name: "Mark ordered" }).click();
+    await page.getByRole("button", { name: "Mark ordered" }).click();
     await page.getByLabel("Delay reason").fill("Supplier lead time confirmed");
     await page.getByRole("button", { name: "Confirm order" }).click();
-    await expect(row.getByText("Ordered", { exact: true })).toBeVisible();
+    await expect(page.getByText("Ordered — awaiting delivery")).toBeVisible();
 
-    await row.getByRole("button", { name: "Mark delivered" }).click();
+    await page.getByRole("button", { name: "Mark delivered" }).click();
     await page.getByRole("button", { name: "Confirm delivery" }).click();
-    await expect(row.getByText("Delivered", { exact: true })).toBeVisible();
+    await expect(page.getByText("Delivered — stock received")).toBeVisible();
 
-    // Delivery allocates the stock and releases the project for production.
+    // Delivery only receives stock into free inventory; the Store/Admin must
+    // allocate it to the project BOM to release the project for production.
     await page.goto(`/projects/${project.id}`);
+    await page.getByRole("button", { name: "Allocate stock", exact: true }).click();
+    const completeDialog = page.getByRole("dialog");
+    await completeDialog
+      .getByRole("button", { name: "Allocate selected stock" })
+      .click();
+    await expect(
+      page.getByText("Allocated stock for 1 of 1 units. Project is ready for production."),
+    ).toBeVisible();
     await expect(
       page.getByText("Ready for production", { exact: true }).first(),
     ).toBeVisible();
