@@ -33,8 +33,20 @@ services:
       JWT_SECRET_KEY: ${JWT_SECRET_KEY:-MisOnPremChangeThisSecret2026A7f3a91c2}
       ACCESS_TOKEN_EXPIRE_MINUTES: "480"
       CORS_ORIGINS: http://localhost,http://127.0.0.1
+      # Public URL used in email links; set to http://<server-ip> on the server.
+      FRONTEND_BASE_URL: ${FRONTEND_BASE_URL:-http://localhost}
       COOKIE_SECURE: "false"
       COOKIE_SAMESITE: lax
+      # Outbound email. Leave SMTP_HOST/SMTP_FROM_EMAIL empty to disable email.
+      SMTP_HOST: ${SMTP_HOST:-}
+      SMTP_PORT: ${SMTP_PORT:-25}
+      SMTP_FROM_EMAIL: ${SMTP_FROM_EMAIL:-}
+      SMTP_FROM_NAME: ${SMTP_FROM_NAME:-MIS}
+      SMTP_USERNAME: ${SMTP_USERNAME:-}
+      SMTP_PASSWORD: ${SMTP_PASSWORD:-}
+      SMTP_STARTTLS: ${SMTP_STARTTLS:-false}
+      SMTP_USE_SSL: ${SMTP_USE_SSL:-false}
+      SMTP_TIMEOUT_SECONDS: ${SMTP_TIMEOUT_SECONDS:-10}
       SEED_ON_STARTUP: "true"
       SCHEDULER_ENABLED: "true"
       SCHEDULER_INTERVAL_MINUTES: "1440"

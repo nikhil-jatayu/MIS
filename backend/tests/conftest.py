@@ -29,6 +29,9 @@ os.environ["SCHEDULER_ENABLED"] = "false"
 os.environ["SEED_ON_STARTUP"] = "false"
 os.environ["BCRYPT_ROUNDS"] = "4"
 os.environ["COOKIE_SECURE"] = "false"
+# Email is optional at runtime, but tests must never reach a real SMTP relay.
+os.environ["SMTP_HOST"] = ""
+os.environ["SMTP_FROM_EMAIL"] = ""
 os.environ["TEST_DATABASE_URL"] = TEST_DATABASE_URL
 os.environ["ALEMBIC_DATABASE_URL"] = TEST_DATABASE_URL
 

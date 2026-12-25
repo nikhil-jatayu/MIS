@@ -162,3 +162,40 @@ Data is stored in the Docker volumes `mis_db_data` (PostgreSQL) and
 
 After that, a push to `main` runs the tests and redeploys automatically; PRs run
 CI only.
+
+## 7. Email notifications
+
+The backend sends three kinds of email through an internal SMTP relay:
+
+- password-reset links ("Forgot password" on the login page)
+- password-change confirmations (self-service, reset link, and admin reset)
+- one daily digest per recipient for **escalated** project alerts
+
+Email is optional: when `SMTP_HOST` or `SMTP_FROM_EMAIL` is empty, delivery is
+skipped and the app works normally.
+
+Add these to the root `.env` (Compose reads it) and restart the backend:
+
+```
+FRONTEND_BASE_URL=http://192.168.0.72
+SMTP_HOST=mail.jatayues.local
+SMTP_PORT=25
+SMTP_FROM_EMAIL=mis@jatayues.com
+SMTP_FROM_NAME=MIS
+```
+
+- Relay on the same Windows PC: `SMTP_HOST=host.docker.internal`.
+- Relay elsewhere on the LAN: use its hostname or IP.
+- If the relay requires authentication, set `SMTP_USERNAME`/`SMTP_PASSWORD` and
+  enable exactly one of `SMTP_STARTTLS=true` or `SMTP_USE_SSL=true`.
+- `FRONTEND_BASE_URL` is the URL users open; include the port if `HTTP_PORT` is
+  not 80 (e.g. `http://192.168.0.72:8080`).
+
+```powershell
+docker compose up -d backend
+```
+
+Verify with "Forgot password" on the login page. The alert digest is sent right
+after the daily Time Counter run (`SCHEDULER_INTERVAL_MINUTES`, default 1440) and
+retries failed deliveries on the next run; standard (non-escalated) alerts stay
+in-app only.
