@@ -125,7 +125,8 @@ accounts, settings rows, and never resets an existing password.
 | Allocate inventory to project BOMs | ✓ | ✓ | Store department only |
 | Raise purchase requests | ✓ | ✓ | ✓ (assigned projects) |
 | Approve / reject / order / receive requests | ✓ | ✓ | — |
-| Log progress | ✓ | ✓ | ✓ (assigned projects) |
+| Log production stage progress | ✓ | ✓ | Own department |
+| Log R&D progress | ✓ | ✓ | Assigned users |
 | Start production, assign tester, sign off completion | ✓ | ✓ | — |
 | Submit test result | ✓ | ✓ | ✓ (assigned tester) |
 | Manage users and Time Counter settings | ✓ | — | — |

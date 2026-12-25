@@ -178,6 +178,7 @@ Add these to the root `.env` (Compose reads it) and restart the backend:
 
 ```
 FRONTEND_BASE_URL=http://192.168.0.72
+CORS_ORIGINS=http://localhost,http://127.0.0.1,http://192.168.0.72
 SMTP_HOST=mail.jatayues.local
 SMTP_PORT=25
 SMTP_FROM_EMAIL=mis@jatayues.com
@@ -190,6 +191,9 @@ SMTP_FROM_NAME=MIS
   enable exactly one of `SMTP_STARTTLS=true` or `SMTP_USE_SSL=true`.
 - `FRONTEND_BASE_URL` is the URL users open; include the port if `HTTP_PORT` is
   not 80 (e.g. `http://192.168.0.72:8080`).
+- `CORS_ORIGINS` must include the exact origin users open in their browser,
+  including any non-default port. Omit the path and trailing slash.
+- Set `COOKIE_SECURE=true` when users access MIS over HTTPS.
 
 ```powershell
 docker compose up -d backend

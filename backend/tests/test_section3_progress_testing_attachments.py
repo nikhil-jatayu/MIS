@@ -52,7 +52,7 @@ def test_progress_logs_are_append_only_and_restricted(
 
     progressed = record_stage_progress(
         client,
-        auth_headers["user"],
+        auth_headers["admin"],
         project["id"],
         "STORE",
         1,
@@ -70,7 +70,7 @@ def test_progress_logs_are_append_only_and_restricted(
 
     decrease = client.post(
         f"/api/v1/projects/{project['id']}/stages/PRODUCTION/progress",
-        headers=auth_headers["user"],
+        headers=auth_headers["admin"],
         json={"stage": "PRODUCTION", "quantity_completed": 5},
     )
     assert decrease.status_code == 422
@@ -86,7 +86,7 @@ def test_progress_logs_are_append_only_and_restricted(
     assert log["quantity_completed"] == 1
     assert log["quantity_received"] == 1
     assert log["progress_percent"] == 100
-    assert log["user"]["email"] == "member@jatayues.com"
+    assert log["user"]["email"] == "admin@jatayues.com"
 
     edit = client.put(
         f"/api/v1/projects/{project['id']}/progress-logs/{log['id']}",
@@ -107,7 +107,7 @@ def test_stage_progress_alias_route_generates_default_note(
     # enum even though Pydantic delivers the stage as a plain string.
     response = client.post(
         f"/api/v1/projects/{project['id']}/stage-progress",
-        headers=auth_headers["user"],
+        headers=auth_headers["store"],
         json={"stage": "STORE", "quantity_completed": 1},
     )
     assert response.status_code == 200, response.text
@@ -172,7 +172,7 @@ def test_production_pipeline_stages_and_signoff(client: TestClient, auth_headers
         "QUALITY": "DISPATCH",
     }
     for stage, expected_status in expected_statuses.items():
-        progressed = record_stage_progress(client, auth_headers["user"], project["id"], stage, 1)
+        progressed = record_stage_progress(client, auth_headers["admin"], project["id"], stage, 1)
         assert progressed["status"] == expected_status
 
     completed = record_stage_progress(
@@ -301,6 +301,15 @@ def test_department_users_can_log_their_own_stage(client: TestClient, auth_heade
         json={"stage": "PRODUCTION", "quantity_completed": 1},
     )
     assert wrong_stage.status_code == 403
+
+    # Project membership does not confer permission to log another department's work.
+    for route in ("stage-progress", "stages/PRODUCTION/progress"):
+        denied_member = client.post(
+            f"/api/v1/projects/{project['id']}/{route}",
+            headers=auth_headers["user"],
+            json={"stage": "PRODUCTION", "quantity_completed": 1},
+        )
+        assert denied_member.status_code == 403
 
     # A user without a matching department and not on the team is denied.
     denied = client.post(

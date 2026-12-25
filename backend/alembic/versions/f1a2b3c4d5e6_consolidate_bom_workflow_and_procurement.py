@@ -383,14 +383,9 @@ def upgrade() -> None:
         "bom_component_id",
         comment="Set when the line was derived from a reusable BOM template",
     )
-    op.drop_column("alerts", "notified_at")
 
 
 def downgrade() -> None:
-    op.add_column(
-        "alerts",
-        sa.Column("notified_at", sa.DateTime(timezone=True), nullable=True),
-    )
     op.alter_column("project_bom", "bom_component_id", comment=None)
     op.drop_constraint(
         op.f("ck_project_bom_bom_allocated_within_required"),

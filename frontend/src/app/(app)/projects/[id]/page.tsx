@@ -425,11 +425,7 @@ export default function ProjectDetailPage() {
   const canLogStageFor = (stage: Project["stages"][number]) =>
     isProduction &&
     project.status !== "COMPLETED" &&
-    Boolean(
-      isAdmin ||
-      isMember ||
-      (user?.department && user.department === stage.department),
-    );
+    (isAdmin || user?.department === stage.department);
   const canComplete =
     isAdmin && (isRnd ? project.status === "IN_PROGRESS" : dispatchComplete);
 
@@ -1115,7 +1111,7 @@ export default function ProjectDetailPage() {
             )}
           </Card>
 
-          {/* {canAct ? (
+          {canAct ? (
             <Card>
               <CardHeader
                 title="Attachments"
@@ -1190,7 +1186,7 @@ export default function ProjectDetailPage() {
                 </div>
               )}
             </Card>
-          ) : null} */}
+          ) : null}
         </div>
 
         <div className="space-y-6">

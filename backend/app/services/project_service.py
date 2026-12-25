@@ -983,16 +983,12 @@ def ensure_project_action_access(db: Session, project: Project, user: User) -> N
         raise ForbiddenError("You are not assigned to this project")
 
 
-def ensure_stage_progress_access(project: Project, user: User, stage: ProductionStage) -> None:
-    """Department users may log their own department's stages on any project."""
+def ensure_stage_progress_access(user: User, stage: ProductionStage) -> None:
+    """Only the responsible department and admins may log stage progress."""
     if user.role in {UserRole.ADMIN, UserRole.SUPER_ADMIN}:
         return
-    if user.department and user.department == STAGE_DEPARTMENT[stage]:
-        return
-    if not any(member.user_id == user.id for member in project.members):
-        raise ForbiddenError(
-            "Only project members or the responsible department can update this stage"
-        )
+    if user.department != STAGE_DEPARTMENT[stage]:
+        raise ForbiddenError("Only admins or the responsible department can update this stage")
 
 
 def ensure_store_action_access(project: Project, user: User) -> None:
@@ -1327,7 +1323,7 @@ def record_stage_progress(
             "Stage progress is available for Production projects only",
             code="STAGE_NOT_SUPPORTED",
         )
-    ensure_stage_progress_access(project, actor, stage)
+    ensure_stage_progress_access(actor, stage)
     if project.status == ProjectStatus.COMPLETED:
         raise ConflictError("Completed projects are read-only", code="PROJECT_COMPLETED")
     if not project.stages:

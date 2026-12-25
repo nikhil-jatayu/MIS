@@ -126,10 +126,10 @@ def test_manual_partial_allocation_and_partial_production_example(
 
     # Produce the first batch of 6 units.
     record_stage_progress(client, auth_headers["store"], project_id, "STORE", 6)
-    record_stage_progress(client, auth_headers["user"], project_id, "PRODUCTION", 6)
-    record_stage_progress(client, auth_headers["user"], project_id, "TESTING", 6)
-    record_stage_progress(client, auth_headers["user"], project_id, "QUALITY", 6)
-    first_batch = record_stage_progress(client, auth_headers["user"], project_id, "DISPATCH", 6)
+    record_stage_progress(client, auth_headers["admin"], project_id, "PRODUCTION", 6)
+    record_stage_progress(client, auth_headers["admin"], project_id, "TESTING", 6)
+    record_stage_progress(client, auth_headers["admin"], project_id, "QUALITY", 6)
+    first_batch = record_stage_progress(client, auth_headers["admin"], project_id, "DISPATCH", 6)
     assert first_batch["status"] == "DISPATCH"
     assert first_batch["completed_quantity"] == 6
     assert first_batch["progress_percent"] == 60
@@ -187,10 +187,10 @@ def test_manual_partial_allocation_and_partial_production_example(
 
     # Produce the remaining 4 units; the project completes once all 10 are dispatched.
     record_stage_progress(client, auth_headers["store"], project_id, "STORE", 10)
-    record_stage_progress(client, auth_headers["user"], project_id, "PRODUCTION", 10)
-    record_stage_progress(client, auth_headers["user"], project_id, "TESTING", 10)
-    record_stage_progress(client, auth_headers["user"], project_id, "QUALITY", 10)
-    final = record_stage_progress(client, auth_headers["user"], project_id, "DISPATCH", 10)
+    record_stage_progress(client, auth_headers["admin"], project_id, "PRODUCTION", 10)
+    record_stage_progress(client, auth_headers["admin"], project_id, "TESTING", 10)
+    record_stage_progress(client, auth_headers["admin"], project_id, "QUALITY", 10)
+    final = record_stage_progress(client, auth_headers["admin"], project_id, "DISPATCH", 10)
     assert final["status"] == "COMPLETED"
     assert final["completed_quantity"] == 10
     assert final["progress_percent"] == 100

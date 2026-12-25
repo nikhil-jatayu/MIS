@@ -854,7 +854,7 @@ def test_department_progress_aggregates_raw_quantities_and_stage_rules(
 
     too_early = record_stage_progress(
         client,
-        auth_headers["user"],
+        auth_headers["admin"],
         project_a["id"],
         "PRODUCTION",
         1,
@@ -862,16 +862,16 @@ def test_department_progress_aggregates_raw_quantities_and_stage_rules(
     )
     assert too_early["error"]["code"] == "QUANTITY_EXCEEDS_RECEIVED"
 
-    store_a = record_stage_progress(client, auth_headers["user"], project_a["id"], "STORE", 10)
+    store_a = record_stage_progress(client, auth_headers["admin"], project_a["id"], "STORE", 10)
     assert store_a["status"] == "IN_PRODUCTION"
-    record_stage_progress(client, auth_headers["user"], project_b["id"], "STORE", 90)
+    record_stage_progress(client, auth_headers["admin"], project_b["id"], "STORE", 90)
 
-    partial = record_stage_progress(client, auth_headers["user"], project_a["id"], "PRODUCTION", 5)
+    partial = record_stage_progress(client, auth_headers["admin"], project_a["id"], "PRODUCTION", 5)
     assert partial["status"] == "IN_PRODUCTION"
     assert partial["bom_lines"][0]["quantity_required"] == 10
     decrease = record_stage_progress(
         client,
-        auth_headers["user"],
+        auth_headers["admin"],
         project_a["id"],
         "PRODUCTION",
         4,
@@ -880,7 +880,7 @@ def test_department_progress_aggregates_raw_quantities_and_stage_rules(
     assert decrease["error"]["code"] == "PROGRESS_DECREASE"
 
     production_complete = record_stage_progress(
-        client, auth_headers["user"], project_a["id"], "PRODUCTION", 10
+        client, auth_headers["admin"], project_a["id"], "PRODUCTION", 10
     )
     assert production_complete["status"] == "TESTING"
     testing_stage = next(

@@ -127,33 +127,35 @@ def test_workflow_stock_on_hand_needs_no_purchase_and_completes(
     ]
     assert started["stages"][0]["quantity_received"] == 2
 
-    store_done = record_stage_progress(client, auth_headers["user"], project["id"], "STORE", 2)
+    store_done = record_stage_progress(client, auth_headers["admin"], project["id"], "STORE", 2)
     assert store_done["status"] == "IN_PRODUCTION"
     assert store_done["stages"][1]["quantity_received"] == 2
 
-    half_built = record_stage_progress(client, auth_headers["user"], project["id"], "PRODUCTION", 1)
+    half_built = record_stage_progress(
+        client, auth_headers["admin"], project["id"], "PRODUCTION", 1
+    )
     assert half_built["status"] == "IN_PRODUCTION"
     assert half_built["stages"][1]["progress_percent"] == 50.0
 
     building_done = record_stage_progress(
-        client, auth_headers["user"], project["id"], "PRODUCTION", 2
+        client, auth_headers["admin"], project["id"], "PRODUCTION", 2
     )
     assert building_done["status"] == "TESTING"
     assert building_done["stages"][2]["quantity_received"] == 2
 
-    testing_done = record_stage_progress(client, auth_headers["user"], project["id"], "TESTING", 2)
+    testing_done = record_stage_progress(client, auth_headers["admin"], project["id"], "TESTING", 2)
     assert testing_done["status"] == "QUALITY"
-    quality_done = record_stage_progress(client, auth_headers["user"], project["id"], "QUALITY", 2)
+    quality_done = record_stage_progress(client, auth_headers["admin"], project["id"], "QUALITY", 2)
     assert quality_done["status"] == "DISPATCH"
 
     half_dispatched = record_stage_progress(
-        client, auth_headers["user"], project["id"], "DISPATCH", 1
+        client, auth_headers["admin"], project["id"], "DISPATCH", 1
     )
     assert half_dispatched["status"] == "DISPATCH"
     assert half_dispatched["completed_quantity"] == 1
     assert half_dispatched["progress_percent"] == 50
 
-    completed = record_stage_progress(client, auth_headers["user"], project["id"], "DISPATCH", 2)
+    completed = record_stage_progress(client, auth_headers["admin"], project["id"], "DISPATCH", 2)
     assert completed["status"] == "COMPLETED"
     assert completed["completed_quantity"] == 2
     assert completed["progress_percent"] == 100
@@ -177,7 +179,7 @@ def test_workflow_stock_on_hand_needs_no_purchase_and_completes(
     # Completed projects reject further stage updates and are excluded from alerts.
     after_completion = client.post(
         f"/api/v1/projects/{project['id']}/stages/DISPATCH/progress",
-        headers=auth_headers["user"],
+        headers=auth_headers["admin"],
         json={"stage": "DISPATCH", "quantity_completed": 2},
     )
     assert after_completion.status_code == 409
@@ -422,11 +424,11 @@ def test_workflow_shortage_purchase_delivery_alerts_and_retest(
     started = start_production(client, auth_headers["admin"], project["id"])
     assert started["status"] == "IN_PRODUCTION"
     for stage in ("STORE", "PRODUCTION", "TESTING", "QUALITY"):
-        progressed = record_stage_progress(client, auth_headers["user"], project["id"], stage, 1)
+        progressed = record_stage_progress(client, auth_headers["admin"], project["id"], stage, 1)
         assert progressed["status"] != "COMPLETED"
     completed = record_stage_progress(
         client,
-        auth_headers["user"],
+        auth_headers["admin"],
         project["id"],
         "DISPATCH",
         1,
