@@ -21,22 +21,78 @@ import {
   EmptyState,
   PageHeader,
   Pagination,
+  Textarea,
 } from "@/components/ui";
 import { apiFetch, errorMessage } from "@/lib/api";
 import { useAuth } from "@/lib/auth";
 import type { Alert, AlertRunResult, MessageResponse, Page } from "@/lib/types";
 import { cn, formatDate, formatDateTime } from "@/lib/utils";
 
+function DelayReply({ alert }: { alert: Alert }) {
+  const cache = useQueryClient();
+  const [editing, setEditing] = useState(false);
+  const [text, setText] = useState("");
+  const save = useMutation({
+    mutationFn: () => apiFetch<MessageResponse>(`/alerts/${alert.id}/reply`, {
+      method: "POST",
+      body: JSON.stringify({ reply: text.trim() }),
+    }),
+    onSuccess: async () => {
+      toast.success("Reply saved for admin review");
+      await Promise.all([
+        cache.invalidateQueries({ queryKey: ["alerts"] }),
+        cache.invalidateQueries({ queryKey: ["dashboard"] }),
+      ]);
+      setEditing(false);
+    },
+  });
+
+  if (alert.reply && alert.replied_at) {
+    return (
+      <div className="mt-3 rounded-lg bg-slate-50 p-3 text-sm">
+        <p className="text-xs font-semibold text-slate-600">
+          {alert.reply_author} · {formatDateTime(alert.replied_at)}
+        </p>
+        <p className="mt-1 whitespace-pre-wrap break-words">{alert.reply}</p>
+      </div>
+    );
+  }
+  if (!editing) {
+    return <Button className="mt-3" size="sm" variant="outline" onClick={() => setEditing(true)}>Reply</Button>;
+  }
+  return (
+    <form className="mt-3 space-y-2" onSubmit={(event) => {
+      event.preventDefault();
+      if (text.trim() && !save.isPending) save.mutate();
+    }}>
+      <label htmlFor={alert.id} className="text-sm font-semibold">What caused the delay?</label>
+      <Textarea id={alert.id} value={text} onChange={(event) => setText(event.target.value)}
+        maxLength={2000} required disabled={save.isPending} rows={3}
+        placeholder="Example: Waiting for Testing to clear batch 2." />
+      <p className="text-xs text-slate-600">Admins can read your reply. Sending marks this alert as read and keeps stage progress unchanged. Replies are final.</p>
+      {save.isError && <AlertBanner tone="danger">{errorMessage(save.error)}</AlertBanner>}
+      <div className="flex gap-2">
+        <Button type="submit" size="sm" loading={save.isPending} disabled={!text.trim() || save.isPending}>Send reply</Button>
+        <Button type="button" size="sm" variant="outline" disabled={save.isPending} onClick={() => setEditing(false)}>Cancel</Button>
+      </div>
+    </form>
+  );
+}
+
 export default function AlertsPage() {
   const { user } = useAuth();
   const queryClient = useQueryClient();
-  const [unreadOnly, setUnreadOnly] = useState(false);
+  const [view, setView] = useState<"all" | "unread" | "replies">("all");
+  const unreadOnly = view === "unread";
+  const admin = user?.role === "ADMIN" || user?.role === "SUPER_ADMIN";
+  const replies = admin && view === "replies";
   const [page, setPage] = useState(1);
 
   const query = useQuery({
-    queryKey: ["alerts", { unreadOnly, page }],
+    queryKey: ["alerts", user?.id, { unreadOnly, replies, page }],
     queryFn: () =>
       apiFetch<Page<Alert>>(
+        replies ? `/alerts/replies?page=${page}&page_size=20` :
         `/alerts?page=${page}&page_size=20&unread_only=${unreadOnly}`,
       ),
   });
@@ -116,12 +172,12 @@ export default function AlertsPage() {
         <div className="inline-flex rounded-lg border border-slate-200 bg-white p-1 shadow-sm">
           <button
             onClick={() => {
-              setUnreadOnly(false);
+              setView("all");
               setPage(1);
             }}
             className={cn(
               "rounded-md px-3 py-1.5 text-xs font-semibold transition",
-              !unreadOnly
+              view === "all"
                 ? "bg-[#0f5c73] text-white"
                 : "text-slate-500 hover:text-slate-900",
             )}
@@ -130,7 +186,7 @@ export default function AlertsPage() {
           </button>
           <button
             onClick={() => {
-              setUnreadOnly(true);
+              setView("unread");
               setPage(1);
             }}
             className={cn(
@@ -142,6 +198,13 @@ export default function AlertsPage() {
           >
             Unread only
           </button>
+          {admin && (
+            <button onClick={() => { setView("replies"); setPage(1); }}
+              className={cn("rounded-md px-3 py-1.5 text-xs font-semibold",
+                replies ? "bg-[#0f5c73] text-white" : "text-slate-500 hover:text-slate-900")}>
+              Team replies
+            </button>
+          )}
         </div>
         {query.data ? (
           <p className="text-xs text-slate-500">
@@ -169,9 +232,9 @@ export default function AlertsPage() {
         <Card>
           <EmptyState
             icon={<BellRing className="h-5 w-5" />}
-            title={unreadOnly ? "No unread alerts" : "No alerts yet"}
+            title={replies ? "No replies yet" : unreadOnly ? "No unread alerts" : "No alerts yet"}
             description={
-              unreadOnly
+              replies ? "Delay explanations from alert recipients will appear here." : unreadOnly
                 ? "You have read every alert. New alerts will appear here after the next Time Counter run."
                 : "Alerts will appear when projects approach deadlines or remain inactive beyond the configured thresholds."
             }
@@ -225,6 +288,7 @@ export default function AlertsPage() {
                     </Button>
                   ) : null}
                 </div>
+                <DelayReply alert={alert} />
               </Card>
             ))}
           </div>

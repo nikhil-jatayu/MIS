@@ -224,3 +224,32 @@ def test_time_counter_endpoint_permissions(client: TestClient, auth_headers):
     body = response.json()
     assert "evaluated_projects" in body
     assert "alerts_created" in body
+
+
+def test_delay_reply_is_private_and_preserves_progress(client, auth_headers, standard_users, db):
+    project = create_project(
+        client, auth_headers["admin"], name="Blocked batch",
+        member_ids=[str(standard_users["user"].id)], bom=[],
+    )
+    now = datetime.now(ZoneInfo("Asia/Kolkata"))
+    _shift_project_age(db, project["id"], days=5, now=now)
+    run_time_counter(db, now=now)
+    member = auth_headers["user"]
+    alert = client.get("/api/v1/alerts", headers=member).json()["items"][0]
+    url = f"/api/v1/alerts/{alert['id']}/reply"
+    project_url = f"/api/v1/projects/{project['id']}"
+    before = client.get(project_url, headers=member).json()
+    body = {"reply": "Waiting for Testing"}
+    assert client.post(url, headers=auth_headers["other"], json=body).status_code == 404
+    assert client.post(url, headers=member, json={"reply": "  "}).status_code == 422
+    assert client.post(url, headers=member, json=body).status_code == 200
+    assert client.post(url, headers=member, json=body).status_code == 200
+    assert client.post(url, headers=member, json={"reply": "Changed"}).status_code == 409
+    assert client.get("/api/v1/alerts/replies", headers=member).status_code == 403
+    result = client.get("/api/v1/alerts/replies", headers=auth_headers["admin"]).json()
+    assert result["total"] == 1
+    reply = result["items"][0]
+    assert reply["reply"] == body["reply"]
+    assert reply["reply_author"] == standard_users["user"].name
+    assert reply["replied_at"] and reply["is_read"]
+    assert client.get(project_url, headers=member).json() == before

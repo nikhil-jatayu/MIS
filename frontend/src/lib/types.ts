@@ -289,6 +289,9 @@ export interface Alert {
   user_id: string;
   project_id: string;
   type: AlertType;
+  reply: string | null;
+  reply_author: string | null;
+  replied_at: string | null;
   message: string;
   is_read: boolean;
   alert_date: string;
