@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from datetime import date, datetime
+from datetime import UTC, date, datetime
 from typing import Any
 from uuid import UUID
 
@@ -32,6 +32,7 @@ def record(
         entity_id=str(entity_id) if entity_id is not None else None,
         before=json_safe(before) if before is not None else None,
         after=json_safe(after) if after is not None else None,
+        created_at=datetime.now(UTC),
     )
     db.add(entry)
     return entry

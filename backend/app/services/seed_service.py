@@ -15,13 +15,9 @@ from app.services import settings_service
 logger = logging.getLogger(__name__)
 
 SEED_SUPER_ADMINS = (
-    ("Ashmant", "ashmant@jatayues.com", "Ashmant@123", Department.MANAGEMENT),
-    ("Ratna", "ratna@jatayues.com", "Ratna@123", Department.MANAGEMENT),
+    ("Ashmant Aggarwal", "ashmant@jatayues.com", "JatayuTEST1#", Department.MANAGEMENT),
+    ("Ratna Thakur", "ratna@jatayues.com", "JatayuTEST1#", Department.MANAGEMENT),
 )
-
-SEED_DEPARTMENTS = {
-    "kartik@jatayues.com": Department.R_D,
-}
 
 
 def _capitalise_first_character(value: str) -> str:
@@ -53,12 +49,6 @@ def seed_database(db: Session) -> dict[str, Any]:
         )
         created += 1
         logger.info("Seeded Super Admin: %s", email)
-
-    for email, department in SEED_DEPARTMENTS.items():
-        existing = db.scalar(select(User).where(func.lower(User.email) == email.lower()))
-        if existing and existing.department is None:
-            existing.department = department
-            logger.info("Backfilled department for %s", email)
 
     settings_service.ensure_defaults(db)
     db.commit()

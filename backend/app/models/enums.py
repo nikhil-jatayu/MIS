@@ -18,12 +18,42 @@ class ProjectType(StrEnum):
 
 
 class ProjectStatus(StrEnum):
+    BOM_VERIFICATION = "BOM_VERIFICATION"
+    BOM_PREPARATION = "BOM_PREPARATION"
     PENDING_INVENTORY = "PENDING_INVENTORY"
     READY_FOR_PRODUCTION = "READY_FOR_PRODUCTION"
     AWAITING_DELIVERY = "AWAITING_DELIVERY"
     IN_PRODUCTION = "IN_PRODUCTION"
-    IN_TESTING = "IN_TESTING"
+    TESTING = "TESTING"
+    QUALITY = "QUALITY"
+    DISPATCH = "DISPATCH"
     COMPLETED = "COMPLETED"
+    # R&D projects use a simplified, manually-logged workflow.
+    IN_PROGRESS = "IN_PROGRESS"
+    # Kept for existing records only.
+    IN_TESTING = "IN_TESTING"
+    ASSEMBLY = "ASSEMBLY"
+    FINAL_TESTING = "FINAL_TESTING"
+    PACKAGING = "PACKAGING"
+
+
+class ProductionStage(StrEnum):
+    """Quantity-tracked production stages, in workflow order."""
+
+    STORE = "STORE"
+    PRODUCTION = "PRODUCTION"
+    TESTING = "TESTING"
+    QUALITY = "QUALITY"
+    DISPATCH = "DISPATCH"
+
+
+PRODUCTION_STAGE_ORDER: tuple[ProductionStage, ...] = (
+    ProductionStage.STORE,
+    ProductionStage.PRODUCTION,
+    ProductionStage.TESTING,
+    ProductionStage.QUALITY,
+    ProductionStage.DISPATCH,
+)
 
 
 class Priority(StrEnum):
@@ -37,10 +67,28 @@ class Department(StrEnum):
     MANAGEMENT = "management"
     R_D = "R_D"
     PRODUCTION = "production"
-    ASSEMBLY = "assembly"
     TESTING = "testing"
+    QUALITY = "quality"
+    DISPATCH = "dispatch"
     STORE = "store"
     OTHER = "other"
+
+
+STAGE_DEPARTMENT = {
+    ProductionStage.STORE: Department.STORE,
+    ProductionStage.PRODUCTION: Department.PRODUCTION,
+    ProductionStage.TESTING: Department.TESTING,
+    ProductionStage.QUALITY: Department.QUALITY,
+    ProductionStage.DISPATCH: Department.DISPATCH,
+}
+
+STAGE_STATUS = {
+    ProductionStage.STORE: ProjectStatus.IN_PRODUCTION,
+    ProductionStage.PRODUCTION: ProjectStatus.IN_PRODUCTION,
+    ProductionStage.TESTING: ProjectStatus.TESTING,
+    ProductionStage.QUALITY: ProjectStatus.QUALITY,
+    ProductionStage.DISPATCH: ProjectStatus.DISPATCH,
+}
 
 
 class PurchaseRequestStatus(StrEnum):
@@ -62,11 +110,36 @@ class TestResult(StrEnum):
 
 
 ACTIVE_PROJECT_STATUSES = {
+    ProjectStatus.BOM_VERIFICATION,
+    ProjectStatus.BOM_PREPARATION,
     ProjectStatus.PENDING_INVENTORY,
     ProjectStatus.READY_FOR_PRODUCTION,
     ProjectStatus.AWAITING_DELIVERY,
     ProjectStatus.IN_PRODUCTION,
+    ProjectStatus.TESTING,
+    ProjectStatus.QUALITY,
+    ProjectStatus.DISPATCH,
+    ProjectStatus.IN_PROGRESS,
     ProjectStatus.IN_TESTING,
+    ProjectStatus.ASSEMBLY,
+    ProjectStatus.FINAL_TESTING,
+    ProjectStatus.PACKAGING,
+}
+
+PRODUCTION_PROJECT_STATUSES = {
+    ProjectStatus.BOM_VERIFICATION,
+    ProjectStatus.BOM_PREPARATION,
+    ProjectStatus.PENDING_INVENTORY,
+    ProjectStatus.READY_FOR_PRODUCTION,
+    ProjectStatus.AWAITING_DELIVERY,
+    ProjectStatus.IN_PRODUCTION,
+    ProjectStatus.TESTING,
+    ProjectStatus.QUALITY,
+    ProjectStatus.DISPATCH,
+    ProjectStatus.IN_TESTING,
+    ProjectStatus.ASSEMBLY,
+    ProjectStatus.FINAL_TESTING,
+    ProjectStatus.PACKAGING,
 }
 
 OPEN_PURCHASE_STATUSES = {

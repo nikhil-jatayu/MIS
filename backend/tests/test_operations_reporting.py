@@ -4,7 +4,11 @@ from datetime import date, timedelta
 
 from fastapi.testclient import TestClient
 
-from tests.helpers import create_inventory_item, create_project, create_purchase_request
+from tests.helpers import (
+    create_inventory_item,
+    create_project,
+    create_purchase_request,
+)
 
 
 def test_operations_report_includes_project_inventory_and_purchase_sections(
@@ -26,9 +30,14 @@ def test_operations_report_includes_project_inventory_and_purchase_sections(
         start_date=date.today() - timedelta(days=30),
         end_date=date.today() - timedelta(days=1),
     )
-    request = create_purchase_request(
-        client, auth_headers["user"], project["id"], item["id"]
+    project = client.post(
+        f"/api/v1/projects/{project['id']}/allocate-inventory",
+        headers=auth_headers["store"],
+        json={"lines": [{"item_id": item["id"], "quantity": 2}]},
     )
+    assert project.status_code == 200, project.text
+    project = project.json()
+    request = create_purchase_request(client, auth_headers["user"], project["id"], item["id"])
 
     response = client.get(
         "/api/v1/operations/reports/summary",
@@ -62,9 +71,7 @@ def test_operations_report_includes_project_inventory_and_purchase_sections(
 def test_operations_report_applies_project_and_purchase_filters(
     client: TestClient, auth_headers, standard_users
 ):
-    item = create_inventory_item(
-        client, auth_headers["super"], sku="OPS-FLT-001", quantity=0
-    )
+    item = create_inventory_item(client, auth_headers["super"], sku="OPS-FLT-001", quantity=0)
     project = create_project(
         client,
         auth_headers["admin"],
@@ -74,9 +81,7 @@ def test_operations_report_applies_project_and_purchase_filters(
         project_type="RND",
         priority="CRITICAL",
     )
-    request = create_purchase_request(
-        client, auth_headers["user"], project["id"], item["id"]
-    )
+    request = create_purchase_request(client, auth_headers["user"], project["id"], item["id"])
 
     response = client.get(
         "/api/v1/operations/reports/summary",
@@ -86,7 +91,7 @@ def test_operations_report_applies_project_and_purchase_filters(
             "project_id": project["id"],
             "project_type": "RND",
             "priority": "CRITICAL",
-            "project_status": "PENDING_INVENTORY",
+            "project_status": "IN_PROGRESS",
             "purchase_status": "PENDING",
         },
         headers=auth_headers["admin"],
@@ -104,9 +109,7 @@ def test_operations_report_applies_project_and_purchase_filters(
 def test_operations_report_respects_user_purchase_visibility(
     client: TestClient, auth_headers, standard_users
 ):
-    item = create_inventory_item(
-        client, auth_headers["super"], sku="OPS-SEC-001", quantity=0
-    )
+    item = create_inventory_item(client, auth_headers["super"], sku="OPS-SEC-001", quantity=0)
     project = create_project(
         client,
         auth_headers["admin"],
@@ -131,9 +134,7 @@ def test_operations_report_respects_user_purchase_visibility(
     assert body["purchases"]["total_requests"] == 0
 
 
-def test_operations_report_rejects_reversed_and_overlong_dates(
-    client: TestClient, auth_headers
-):
+def test_operations_report_rejects_reversed_and_overlong_dates(client: TestClient, auth_headers):
     reversed_response = client.get(
         "/api/v1/operations/reports/summary",
         params={"date_from": "2026-11-04", "date_to": "2026-11-03"},

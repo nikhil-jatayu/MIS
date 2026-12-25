@@ -24,6 +24,14 @@ class PurchaseRequestCreate(ORMModel):
     reason: str | None = Field(default=None, max_length=2000)
 
 
+class PurchaseRequestApprove(ORMModel):
+    review_note: str | None = Field(default=None, max_length=2000)
+
+
+class PurchaseRequestShortageCreate(ORMModel):
+    reason: str | None = Field(default=None, max_length=2000)
+
+
 class PurchaseRequestReject(ORMModel):
     reason: str | None = Field(default=None, max_length=2000)
 
@@ -32,11 +40,17 @@ class PurchaseRequestOrder(ORMModel):
     delay_reason: str = Field(min_length=5, max_length=2000)
 
 
+class PurchaseRequestItemRead(ORMModel):
+    id: UUID
+    item: InventoryRef
+    quantity: int
+
+
 class PurchaseRequestRead(ORMModel):
     id: UUID
     project_id: UUID
-    item_id: UUID
-    quantity: int
+    item_id: UUID | None
+    quantity: int | None
     requested_by: UUID
     status: PurchaseRequestStatus
     reason: str | None
@@ -48,6 +62,7 @@ class PurchaseRequestRead(ORMModel):
     created_at: datetime
     updated_at: datetime
     project: ProjectRef
-    item: InventoryRef
+    item: InventoryRef | None
+    items: list[PurchaseRequestItemRead] = Field(default_factory=list)
     requester: UserSummary
     approver: UserSummary | None

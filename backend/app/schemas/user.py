@@ -18,9 +18,7 @@ def _validate_password(value: str) -> str:
     return value
 
 
-def _validate_department_other(
-    department: Department | None, other: str | None
-) -> str | None:
+def _validate_department_other(department: Department | None, other: str | None) -> str | None:
     """Normalise the free-text department label and require it for OTHER."""
     cleaned = other.strip() if other else None
     if department == Department.OTHER and not cleaned:
@@ -72,15 +70,18 @@ class ChangePasswordRequest(ORMModel):
         return self
 
 
+DEFAULT_TEMPORARY_PASSWORD = "JatayuTEST1#"
+
+
 class UserCreate(ORMModel):
     name: str = Field(min_length=2, max_length=150)
     email: EmailStr
     role: UserRole = UserRole.USER
-    department: Department | None = None
-    department_other: str | None = Field(
-        default=None, max_length=100, validate_default=True
+    department: Department
+    department_other: str | None = Field(default=None, max_length=100, validate_default=True)
+    temporary_password: str = Field(
+        default=DEFAULT_TEMPORARY_PASSWORD, min_length=8, max_length=128
     )
-    temporary_password: str = Field(min_length=8, max_length=128)
 
     _validate_temporary_password = field_validator("temporary_password")(_validate_password)
 
@@ -91,9 +92,7 @@ class UserCreate(ORMModel):
 
     @field_validator("department_other")
     @classmethod
-    def validate_department_other(
-        cls, value: str | None, info: ValidationInfo
-    ) -> str | None:
+    def validate_department_other(cls, value: str | None, info: ValidationInfo) -> str | None:
         return _validate_department_other(info.data.get("department"), value)
 
 
@@ -108,6 +107,12 @@ class UserUpdate(ORMModel):
     @classmethod
     def strip_name(cls, value: str | None) -> str | None:
         return value.strip() if value else value
+
+    @model_validator(mode="after")
+    def department_required_when_set(self) -> "UserUpdate":
+        if "department" in self.model_fields_set and self.department is None:
+            raise ValueError("Department is required")
+        return self
 
 
 class PasswordResetRequest(ORMModel):

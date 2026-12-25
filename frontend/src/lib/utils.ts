@@ -6,6 +6,8 @@ import type {
   AlertType,
   Department,
   Priority,
+  ProductionStage,
+  Project,
   ProjectStatus,
   ProjectType,
   PurchaseRequestStatus,
@@ -114,6 +116,13 @@ export function pluralise(count: number, singular: string, plural?: string) {
   return `${count} ${count === 1 ? singular : (plural ?? `${singular}s`)}`;
 }
 
+export function projectBomName(
+  project: Pick<Project, "name" | "type" | "bom">,
+): string {
+  if (project.type === "RND") return `${project.name} bom`;
+  return project.bom?.name ?? "Project BOM";
+}
+
 export function buildQuery(
   values: Record<string, string | number | boolean | null | undefined>,
 ) {
@@ -138,13 +147,35 @@ export const PROJECT_TYPE_LABELS: Record<ProjectType, string> = {
 };
 
 export const PROJECT_STATUS_LABELS: Record<ProjectStatus, string> = {
+  BOM_VERIFICATION: "BOM verification",
+  BOM_PREPARATION: "BOM preparation",
   PENDING_INVENTORY: "Pending inventory",
   READY_FOR_PRODUCTION: "Ready for production",
   AWAITING_DELIVERY: "Awaiting delivery",
   IN_PRODUCTION: "In production",
-  IN_TESTING: "In testing",
+  TESTING: "Testing",
+  QUALITY: "Quality",
+  DISPATCH: "Dispatch",
   COMPLETED: "Completed",
+  IN_PROGRESS: "In progress",
+  IN_TESTING: "In testing",
 };
+
+export const PRODUCTION_STAGE_LABELS: Record<ProductionStage, string> = {
+  STORE: "Store",
+  PRODUCTION: "Production",
+  TESTING: "Testing",
+  QUALITY: "Quality",
+  DISPATCH: "Dispatch",
+};
+
+export const PRODUCTION_STAGE_ORDER: ProductionStage[] = [
+  "STORE",
+  "PRODUCTION",
+  "TESTING",
+  "QUALITY",
+  "DISPATCH",
+];
 
 export const PRIORITY_LABELS: Record<Priority, string> = {
   LOW: "Low",
@@ -157,8 +188,9 @@ export const DEPARTMENT_LABELS: Record<Department, string> = {
   management: "Management",
   R_D: "R&D",
   production: "Production",
-  assembly: "Assembly",
   testing: "Testing",
+  quality: "Quality",
+  dispatch: "Dispatch",
   store: "Store",
   other: "Other",
 };
@@ -167,8 +199,9 @@ export const DEPARTMENT_OPTIONS: Department[] = [
   "management",
   "R_D",
   "production",
-  "assembly",
   "testing",
+  "quality",
+  "dispatch",
   "store",
   "other",
 ];
@@ -201,12 +234,18 @@ export const ALERT_TYPE_LABELS: Record<AlertType, string> = {
 };
 
 export const PROJECT_STATUS_CLASSES: Record<ProjectStatus, string> = {
+  BOM_VERIFICATION: "border-cyan-200 bg-cyan-50 text-cyan-800",
+  BOM_PREPARATION: "border-fuchsia-200 bg-fuchsia-50 text-fuchsia-800",
   PENDING_INVENTORY: "border-amber-200 bg-amber-50 text-amber-800",
   READY_FOR_PRODUCTION: "border-sky-200 bg-sky-50 text-sky-800",
   AWAITING_DELIVERY: "border-orange-200 bg-orange-50 text-orange-800",
   IN_PRODUCTION: "border-indigo-200 bg-indigo-50 text-indigo-800",
-  IN_TESTING: "border-violet-200 bg-violet-50 text-violet-800",
+  TESTING: "border-violet-200 bg-violet-50 text-violet-800",
+  QUALITY: "border-blue-200 bg-blue-50 text-blue-800",
+  DISPATCH: "border-teal-200 bg-teal-50 text-teal-800",
   COMPLETED: "border-emerald-200 bg-emerald-50 text-emerald-800",
+  IN_PROGRESS: "border-lime-200 bg-lime-50 text-lime-800",
+  IN_TESTING: "border-violet-200 bg-violet-50 text-violet-800",
 };
 
 export const PRIORITY_CLASSES: Record<Priority, string> = {
@@ -225,9 +264,16 @@ export const PURCHASE_STATUS_CLASSES: Record<PurchaseRequestStatus, string> = {
 };
 
 export const PROJECT_STATUS_ORDER: ProjectStatus[] = [
+  "BOM_VERIFICATION",
+  "BOM_PREPARATION",
   "PENDING_INVENTORY",
   "READY_FOR_PRODUCTION",
+  "AWAITING_DELIVERY",
   "IN_PRODUCTION",
-  "IN_TESTING",
+  "TESTING",
+  "QUALITY",
+  "DISPATCH",
   "COMPLETED",
+  "IN_PROGRESS",
+  "IN_TESTING",
 ];

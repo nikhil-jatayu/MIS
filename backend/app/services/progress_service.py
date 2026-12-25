@@ -5,8 +5,8 @@ from uuid import UUID
 from sqlalchemy import select
 from sqlalchemy.orm import Session, selectinload
 
-from app.core.errors import ConflictError, NotFoundError, UnprocessableError
-from app.models.enums import ProjectStatus
+from app.core.errors import ConflictError, ForbiddenError, NotFoundError, UnprocessableError
+from app.models.enums import ProjectStatus, ProjectType, UserRole
 from app.models.progress import ProgressLog
 from app.models.user import User
 from app.schemas.common import Page
@@ -29,20 +29,48 @@ def get_log(db: Session, log_id: UUID) -> ProgressLog:
 def create_log(
     db: Session, *, actor: User, project_id: UUID, payload: ProgressLogCreate
 ) -> ProgressLog:
-    project = project_service.get_project(db, project_id, for_update=True)
-    project_service.ensure_project_action_access(db, project, actor)
+    project = project_service.get_project(db, project_id)
     if project.status == ProjectStatus.COMPLETED:
         raise ConflictError("Completed projects are read-only", code="PROJECT_COMPLETED")
-    if payload.progress_percent < project.progress_percent:
-        raise UnprocessableError(
-            f"Progress cannot decrease below the current {project.progress_percent}%",
-            code="PROGRESS_DECREASE",
+    if project.type == ProjectType.PRODUCTION:
+        if payload.stage is None:
+            raise UnprocessableError(
+                "Production progress is tracked automatically through stage quantities; "
+                "submit a stage progress log instead",
+                code="STAGE_PROGRESS_REQUIRED",
+            )
+        _, log = project_service.record_stage_progress(
+            db,
+            actor=actor,
+            project_id=project_id,
+            stage=payload.stage,
+            quantity_completed=int(payload.quantity_completed or 0),
+            note=payload.note,
         )
-    if payload.progress_percent >= 100:
+        return get_log(db, log.id)
+
+    if payload.stage is not None:
         raise UnprocessableError(
-            "Progress is set to 100% only when an Admin signs off the project",
-            code="PROGRESS_SIGN_OFF_REQUIRED",
+            "R&D projects use milestone and update logs and do not have production stages",
+            code="STAGE_NOT_SUPPORTED",
         )
+    project = project_service.get_project(db, project_id, for_update=True)
+    is_admin = actor.role in {UserRole.ADMIN, UserRole.SUPER_ADMIN}
+    if not is_admin and project.assignee_id != actor.id:
+        raise ForbiddenError("Only the assigned person or an admin can log R&D progress")
+    if project.status == ProjectStatus.COMPLETED:
+        raise ConflictError("Completed projects are read-only", code="PROJECT_COMPLETED")
+    if payload.progress_percent is not None:
+        if payload.progress_percent < project.progress_percent:
+            raise UnprocessableError(
+                f"Progress cannot decrease below the current {project.progress_percent}%",
+                code="PROGRESS_DECREASE",
+            )
+        if payload.progress_percent >= 100:
+            raise UnprocessableError(
+                "Progress is set to 100% only when an Admin signs off the project",
+                code="PROGRESS_SIGN_OFF_REQUIRED",
+            )
 
     log = ProgressLog(
         project_id=project.id,
@@ -51,7 +79,8 @@ def create_log(
         progress_percent=payload.progress_percent,
     )
     db.add(log)
-    project.progress_percent = payload.progress_percent
+    if payload.progress_percent is not None:
+        project.progress_percent = payload.progress_percent
     db.flush()
     log = get_log(db, log.id)
     audit_service.record(

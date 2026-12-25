@@ -6,9 +6,10 @@ from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session
 
 from app.core.errors import ConflictError, NotFoundError, UnprocessableError
+from app.models.bom import BOMComponent
 from app.models.inventory import InventoryItem
 from app.models.project import ProjectBOM
-from app.models.purchase import PurchaseRequest
+from app.models.purchase import PurchaseRequest, PurchaseRequestItem
 from app.models.user import User
 from app.schemas.common import Page
 from app.schemas.inventory import InventoryItemCreate, InventoryItemRead, InventoryItemUpdate
@@ -28,7 +29,7 @@ def snapshot(item: InventoryItem) -> dict:
 def get_item(db: Session, item_id: UUID, *, for_update: bool = False) -> InventoryItem:
     statement = select(InventoryItem).where(InventoryItem.id == item_id)
     if for_update:
-        statement = statement.with_for_update()
+        statement = statement.with_for_update().execution_options(populate_existing=True)
     item = db.scalar(statement)
     if not item:
         raise NotFoundError("Inventory item not found")
@@ -100,7 +101,7 @@ def create_item(db: Session, *, actor: User, payload: InventoryItemCreate) -> In
 def update_item(
     db: Session, *, actor: User, item_id: UUID, payload: InventoryItemUpdate
 ) -> InventoryItem:
-    item = get_item(db, item_id)
+    item = get_item(db, item_id, for_update=True)
     before = snapshot(item)
     if payload.sku is not None and payload.sku.upper() != item.sku:
         _assert_unique_sku(db, payload.sku, exclude_id=item.id)
@@ -122,6 +123,7 @@ def update_item(
             before=before,
             after=after,
         )
+    db.flush()
     db.commit()
     db.refresh(item)
     return item
@@ -132,12 +134,26 @@ def delete_item(db: Session, *, actor: User, item_id: UUID) -> None:
     bom_references = db.scalar(
         select(func.count()).select_from(ProjectBOM).where(ProjectBOM.item_id == item.id)
     )
+    template_references = db.scalar(
+        select(func.count()).select_from(BOMComponent).where(BOMComponent.item_id == item.id)
+    )
     pr_references = db.scalar(
         select(func.count()).select_from(PurchaseRequest).where(PurchaseRequest.item_id == item.id)
     )
-    if int(bom_references or 0) or int(pr_references or 0):
+    pr_item_references = db.scalar(
+        select(func.count())
+        .select_from(PurchaseRequestItem)
+        .where(PurchaseRequestItem.item_id == item.id)
+    )
+    if (
+        int(bom_references or 0)
+        or int(template_references or 0)
+        or int(pr_references or 0)
+        or int(pr_item_references or 0)
+    ):
         raise UnprocessableError(
-            "This item is referenced by a project BOM or purchase request and cannot be deleted",
+            "This item is referenced by a BOM template, project BOM or purchase request "
+            "and cannot be deleted",
             code="ITEM_IN_USE",
         )
     before = snapshot(item)
