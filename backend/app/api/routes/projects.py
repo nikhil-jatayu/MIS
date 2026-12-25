@@ -6,18 +6,22 @@ from uuid import UUID
 from fastapi import APIRouter, Query
 
 from app.core.deps import AdminUser, CurrentUser, DatabaseSession, Pagination
-from app.models.enums import Priority, ProjectStatus, ProjectType
+from app.core.errors import UnprocessableError
+from app.models.enums import Priority, ProductionStage, ProjectStatus, ProjectType
 from app.schemas.common import Page
 from app.schemas.project import (
+    BOMAttachRequest,
     CompleteProjectRequest,
+    DepartmentProgressRead,
     EstimatedCompletionUpdate,
+    ProjectAllocationRequest,
     ProjectBOMUpdate,
     ProjectCreate,
     ProjectMembersUpdate,
     ProjectRead,
+    ProjectStageRead,
     ProjectUpdate,
-    SubmitTestingRequest,
-    TestResultRequest,
+    StageProgressRequest,
 )
 from app.services import project_service
 
@@ -64,6 +68,14 @@ def create_project(
 ) -> ProjectRead:
     project = project_service.create_project(db, actor=actor, payload=payload)
     return ProjectRead.model_validate(project)
+
+
+@router.get("/department-progress", response_model=list[DepartmentProgressRead])
+def department_progress(
+    db: DatabaseSession,
+    _: CurrentUser,
+) -> list[DepartmentProgressRead]:
+    return project_service.department_progress(db)
 
 
 @router.get("/{project_id}", response_model=ProjectRead)
@@ -125,6 +137,92 @@ def update_bom(
     return ProjectRead.model_validate(project)
 
 
+@router.post("/{project_id}/bom/attach", response_model=ProjectRead)
+def attach_bom(
+    project_id: UUID,
+    payload: BOMAttachRequest,
+    db: DatabaseSession,
+    actor: AdminUser,
+) -> ProjectRead:
+    project = project_service.attach_bom(db, actor=actor, project_id=project_id, payload=payload)
+    return ProjectRead.model_validate(project)
+
+
+@router.post("/{project_id}/verify-bom", response_model=ProjectRead)
+def verify_bom(
+    project_id: UUID,
+    db: DatabaseSession,
+    actor: AdminUser,
+) -> ProjectRead:
+    project = project_service.verify_bom(db, actor=actor, project_id=project_id)
+    return ProjectRead.model_validate(project)
+
+
+@router.post("/{project_id}/allocate-inventory", response_model=ProjectRead)
+def allocate_project_inventory(
+    project_id: UUID,
+    db: DatabaseSession,
+    actor: CurrentUser,
+    payload: ProjectAllocationRequest | None = None,
+) -> ProjectRead:
+    project = project_service.allocate_project_stock(
+        db, actor=actor, project_id=project_id, payload=payload
+    )
+    return ProjectRead.model_validate(project)
+
+
+@router.get("/{project_id}/stages", response_model=list[ProjectStageRead])
+def list_project_stages(
+    project_id: UUID,
+    db: DatabaseSession,
+    _: CurrentUser,
+) -> list[ProjectStageRead]:
+    stages = project_service.get_project_stages(db, project_id=project_id)
+    return [ProjectStageRead.model_validate(stage) for stage in stages]
+
+
+@router.post("/{project_id}/stages/{stage}/progress", response_model=ProjectRead)
+def record_stage_progress(
+    project_id: UUID,
+    stage: ProductionStage,
+    payload: StageProgressRequest,
+    db: DatabaseSession,
+    actor: CurrentUser,
+) -> ProjectRead:
+    if payload.stage != stage:
+        raise UnprocessableError(
+            "The stage in the request body must match the stage in the URL",
+            code="STAGE_MISMATCH",
+        )
+    project, _ = project_service.record_stage_progress(
+        db,
+        actor=actor,
+        project_id=project_id,
+        stage=stage,
+        quantity_completed=payload.quantity_completed,
+        note=payload.note,
+    )
+    return ProjectRead.model_validate(project)
+
+
+@router.post("/{project_id}/stage-progress", response_model=ProjectRead)
+def record_stage_progress_alias(
+    project_id: UUID,
+    payload: StageProgressRequest,
+    db: DatabaseSession,
+    actor: CurrentUser,
+) -> ProjectRead:
+    project, _ = project_service.record_stage_progress(
+        db,
+        actor=actor,
+        project_id=project_id,
+        stage=payload.stage,
+        quantity_completed=payload.quantity_completed,
+        note=payload.note,
+    )
+    return ProjectRead.model_validate(project)
+
+
 @router.post("/{project_id}/start-production", response_model=ProjectRead)
 def start_production(
     project_id: UUID,
@@ -132,36 +230,6 @@ def start_production(
     actor: AdminUser,
 ) -> ProjectRead:
     project = project_service.start_production(db, actor=actor, project_id=project_id)
-    return ProjectRead.model_validate(project)
-
-
-@router.post("/{project_id}/submit-testing", response_model=ProjectRead)
-def submit_testing(
-    project_id: UUID,
-    payload: SubmitTestingRequest,
-    db: DatabaseSession,
-    actor: AdminUser,
-) -> ProjectRead:
-    project = project_service.submit_for_testing(
-        db, actor=actor, project_id=project_id, tester_id=payload.tester_id
-    )
-    return ProjectRead.model_validate(project)
-
-
-@router.post("/{project_id}/test-result", response_model=ProjectRead)
-def record_test_result(
-    project_id: UUID,
-    payload: TestResultRequest,
-    db: DatabaseSession,
-    actor: CurrentUser,
-) -> ProjectRead:
-    project = project_service.record_test_result(
-        db,
-        actor=actor,
-        project_id=project_id,
-        result=payload.result,
-        note=payload.note,
-    )
     return ProjectRead.model_validate(project)
 
 

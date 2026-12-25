@@ -157,23 +157,51 @@ def test_member_department_defaults_to_user_profile(
             "start_date": date.today().isoformat(),
             "members": [{"user_id": str(user_id)}],
             "bom": [],
+            "quantity": 1,
         },
     )
     assert response.status_code == 201, response.text
     assert response.json()["members"][0]["department"] == "R_D"
 
+    override_on_create = client.post(
+        "/api/v1/projects",
+        headers=auth_headers["admin"],
+        json={
+            "name": "Department override ignored",
+            "type": "PRODUCTION",
+            "priority": "MEDIUM",
+            "start_date": date.today().isoformat(),
+            "members": [{"user_id": str(user_id), "department": "production"}],
+            "bom": [],
+            "quantity": 1,
+        },
+    )
+    assert override_on_create.status_code == 201, override_on_create.text
+    assert override_on_create.json()["members"][0]["department"] == "R_D"
 
-def test_department_can_be_cleared(client: TestClient, auth_headers, standard_users):
+    override_on_update = client.put(
+        f"/api/v1/projects/{response.json()['id']}/members",
+        headers=auth_headers["admin"],
+        json={"members": [{"user_id": str(user_id), "department": "store"}]},
+    )
+    assert override_on_update.status_code == 200, override_on_update.text
+    assert override_on_update.json()["members"][0]["department"] == "R_D"
+
+
+def test_department_cannot_be_cleared(client: TestClient, auth_headers, standard_users):
     user_id = standard_users["user"].id
-    client.patch(
+    updated = client.patch(
         f"/api/v1/users/{user_id}",
         headers=auth_headers["super"],
         json={"department": "store"},
     )
+    assert updated.status_code == 200, updated.text
     cleared = client.patch(
         f"/api/v1/users/{user_id}",
         headers=auth_headers["super"],
         json={"department": None},
     )
-    assert cleared.status_code == 200, cleared.text
-    assert cleared.json()["department"] is None
+    assert cleared.status_code == 422
+    unchanged = client.get("/api/v1/users?page=1&page_size=50", headers=auth_headers["super"])
+    row = next(item for item in unchanged.json()["items"] if item["id"] == str(user_id))
+    assert row["department"] == "store"

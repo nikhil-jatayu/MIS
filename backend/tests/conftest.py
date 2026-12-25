@@ -41,7 +41,7 @@ from psycopg import sql  # noqa: E402
 from app.core.security import hash_password  # noqa: E402
 from app.db.session import get_db  # noqa: E402
 from app.main import app  # noqa: E402
-from app.models.enums import UserRole  # noqa: E402
+from app.models.enums import Department, UserRole  # noqa: E402
 from app.models.user import User  # noqa: E402
 
 
@@ -122,6 +122,7 @@ def user_factory(db):
         email: str = "user@jatayues.com",
         name: str = "Test User",
         password: str = "TestPass@123",
+        department: Department | None = None,
         must_change_password: bool = False,
         is_active: bool = True,
     ) -> User:
@@ -129,6 +130,7 @@ def user_factory(db):
             name=name,
             email=email.lower(),
             role=role,
+            department=department,
             password_hash=cached_hash(password),
             is_active=is_active,
             must_change_password=must_change_password,
@@ -174,6 +176,13 @@ def standard_users(user_factory):
             name="QA Tester",
             password="TesterPass@123",
         ),
+        "store": user_factory(
+            role=UserRole.USER,
+            email="store@jatayues.com",
+            name="Store User",
+            password="StorePass@123",
+            department=Department.STORE,
+        ),
     }
 
 
@@ -195,4 +204,5 @@ def auth_headers(login, standard_users):
         "user": login("member@jatayues.com", "MemberPass@123"),
         "other": login("other@jatayues.com", "OtherPass@123"),
         "tester": login("tester@jatayues.com", "TesterPass@123"),
+        "store": login("store@jatayues.com", "StorePass@123"),
     }

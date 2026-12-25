@@ -22,9 +22,12 @@ from app.core.config import settings
 from app.models.project import Project
 from app.services.alert_service import run_time_counter
 from tests.helpers import (
+    allocate_project_stock,
     create_inventory_item,
     create_project,
     create_purchase_request,
+    record_stage_progress,
+    start_production,
 )
 
 DELAY_REASON = "Supplier confirmed a two week lead time"
@@ -65,22 +68,32 @@ def _age_project(db, project_id: str, *, days: int, now: datetime) -> None:
 def test_workflow_stock_on_hand_needs_no_purchase_and_completes(
     client: TestClient, auth_headers, standard_users, db
 ):
-    """Available inventory is allocated on creation and no purchase is required."""
+    """Creation queues the project for Store, which allocates on-hand stock."""
     item = create_inventory_item(client, auth_headers["super"], sku="E2E-ONHAND-01", quantity=100)
     project = create_project(
         client,
         auth_headers["admin"],
         name="E2E On-hand Build",
         member_ids=[str(standard_users["user"].id)],
-        bom=[(item["id"], 20)],
+        bom=[(item["id"], 10)],
+        quantity=2,
     )
 
-    # Stock was reserved immediately, so the project skips the purchase stage.
+    # Creation does not touch stock; the project waits in the Store queue.
+    assert project["status"] == "PENDING_INVENTORY"
+    assert project["is_inventory_ready"] is False
+    assert project["quantity"] == 2
+    line = project["bom_lines"][0]
+    assert line["quantity_required"] == 20
+    assert line["quantity_allocated"] == 0
+    assert line["quantity_shortage"] == 20
+    assert _inventory_quantity(client, auth_headers["super"], "E2E-ONHAND-01") == 100
+
+    project = allocate_project_stock(client, auth_headers["store"], project["id"])
     assert project["status"] == "READY_FOR_PRODUCTION"
     assert project["is_inventory_ready"] is True
     assert project["shortage_count"] == 0
     line = project["bom_lines"][0]
-    assert line["quantity_required"] == 20
     assert line["quantity_allocated"] == 20
     assert line["quantity_shortage"] == 0
     assert _inventory_quantity(client, auth_headers["super"], "E2E-ONHAND-01") == 80
@@ -94,48 +107,84 @@ def test_workflow_stock_on_hand_needs_no_purchase_and_completes(
     assert unnecessary.status_code == 409
     assert unnecessary.json()["error"]["code"] == "NO_SHORTAGE"
 
-    # Production cannot start before a progress update, but can start directly
-    # once the project is ready.
-    progress = client.post(
+    # Production progress is quantity-driven: manual percentages are rejected.
+    manual_progress = client.post(
         f"/api/v1/projects/{project['id']}/progress-logs",
         headers=auth_headers["user"],
         json={"note": "Schematic and PCB layout complete", "progress_percent": 45},
     )
-    assert progress.status_code == 201, progress.text
-    assert progress.json()["progress_percent"] == 45
+    assert manual_progress.status_code == 422
+    assert manual_progress.json()["error"]["code"] == "STAGE_PROGRESS_REQUIRED"
 
-    started = client.post(
-        f"/api/v1/projects/{project['id']}/start-production", headers=auth_headers["admin"]
+    started = start_production(client, auth_headers["admin"], project["id"])
+    assert started["status"] == "IN_PRODUCTION"
+    assert [stage["stage"] for stage in started["stages"]] == [
+        "STORE",
+        "PRODUCTION",
+        "TESTING",
+        "QUALITY",
+        "DISPATCH",
+    ]
+    assert started["stages"][0]["quantity_received"] == 2
+
+    store_done = record_stage_progress(client, auth_headers["admin"], project["id"], "STORE", 2)
+    assert store_done["status"] == "IN_PRODUCTION"
+    assert store_done["stages"][1]["quantity_received"] == 2
+
+    half_built = record_stage_progress(
+        client, auth_headers["admin"], project["id"], "PRODUCTION", 1
     )
-    assert started.status_code == 200, started.text
-    assert started.json()["status"] == "IN_PRODUCTION"
+    assert half_built["status"] == "IN_PRODUCTION"
+    assert half_built["stages"][1]["progress_percent"] == 50.0
 
-    testing = client.post(
-        f"/api/v1/projects/{project['id']}/submit-testing",
+    building_done = record_stage_progress(
+        client, auth_headers["admin"], project["id"], "PRODUCTION", 2
+    )
+    assert building_done["status"] == "TESTING"
+    assert building_done["stages"][2]["quantity_received"] == 2
+
+    testing_done = record_stage_progress(client, auth_headers["admin"], project["id"], "TESTING", 2)
+    assert testing_done["status"] == "QUALITY"
+    quality_done = record_stage_progress(client, auth_headers["admin"], project["id"], "QUALITY", 2)
+    assert quality_done["status"] == "DISPATCH"
+
+    half_dispatched = record_stage_progress(
+        client, auth_headers["admin"], project["id"], "DISPATCH", 1
+    )
+    assert half_dispatched["status"] == "DISPATCH"
+    assert half_dispatched["completed_quantity"] == 1
+    assert half_dispatched["progress_percent"] == 50
+
+    completed = record_stage_progress(client, auth_headers["admin"], project["id"], "DISPATCH", 2)
+    assert completed["status"] == "COMPLETED"
+    assert completed["completed_quantity"] == 2
+    assert completed["progress_percent"] == 100
+    assert all(stage["completed_at"] is not None for stage in completed["stages"])
+    per_department = {row["department"]: row for row in completed["department_progress"]}
+    assert set(per_department) == {
+        "store",
+        "production",
+        "testing",
+        "quality",
+        "dispatch",
+    }
+    assert per_department["testing"]["quantity_received"] == 2
+    assert per_department["testing"]["progress_percent"] == 100.0
+    assert per_department["quality"]["progress_percent"] == 100.0
+    assert per_department["dispatch"]["progress_percent"] == 100.0
+    overall = client.get("/api/v1/projects/department-progress", headers=auth_headers["user"])
+    assert overall.status_code == 200
+    assert overall.json() == []
+
+    # Completed projects reject further stage updates and are excluded from alerts.
+    after_completion = client.post(
+        f"/api/v1/projects/{project['id']}/stages/DISPATCH/progress",
         headers=auth_headers["admin"],
-        json={"tester_id": str(standard_users["tester"].id)},
+        json={"stage": "DISPATCH", "quantity_completed": 2},
     )
-    assert testing.status_code == 200, testing.text
-    assert testing.json()["status"] == "IN_TESTING"
+    assert after_completion.status_code == 409
+    assert after_completion.json()["error"]["code"] == "PROJECT_COMPLETED"
 
-    passed = client.post(
-        f"/api/v1/projects/{project['id']}/test-result",
-        headers=auth_headers["tester"],
-        json={"result": "PASS", "note": "Functional and thermal tests passed"},
-    )
-    assert passed.status_code == 200, passed.text
-    assert passed.json()["test_result"] == "PASS"
-
-    completed = client.post(
-        f"/api/v1/projects/{project['id']}/complete",
-        headers=auth_headers["admin"],
-        json={"note": "Delivered to customer"},
-    )
-    assert completed.status_code == 200, completed.text
-    assert completed.json()["status"] == "COMPLETED"
-    assert completed.json()["progress_percent"] == 100
-
-    # Completed projects are excluded from the Time Counter.
     now = datetime.now(ZoneInfo(settings.scheduler_timezone))
     result = run_time_counter(db, now=now)
     assert result.evaluated_projects == 0
@@ -147,7 +196,7 @@ def test_workflow_stock_on_hand_needs_no_purchase_and_completes(
         entity="project",
         entity_id=project["id"],
     )
-    assert {"CREATE", "STATUS_CHANGED", "TEST_RESULT"} <= project_actions
+    assert {"CREATE", "STATUS_CHANGED", "STAGE_PROGRESS"} <= project_actions
     inventory_actions = _audit_ids(
         client,
         auth_headers["super"],
@@ -173,7 +222,17 @@ def test_workflow_shortage_purchase_delivery_alerts_and_retest(
         bom=[(partial["id"], 8), (empty["id"], 4)],
     )
 
-    # Partial stock is reserved, but the project cannot leave inventory hold.
+    # Store explicitly allocates partial stock; the project cannot leave inventory hold.
+    assert project["status"] == "PENDING_INVENTORY"
+    assert project["is_inventory_ready"] is False
+    assert project["shortage_count"] == 2
+    project = client.post(
+        f"/api/v1/projects/{project['id']}/allocate-inventory",
+        headers=auth_headers["store"],
+        json={"lines": [{"item_id": partial["id"], "quantity": 5}]},
+    )
+    assert project.status_code == 200, project.text
+    project = project.json()
     assert project["status"] == "PENDING_INVENTORY"
     assert project["is_inventory_ready"] is False
     assert project["shortage_count"] == 2
@@ -277,11 +336,23 @@ def test_workflow_shortage_purchase_delivery_alerts_and_retest(
     )
     assert delivered_a.status_code == 200, delivered_a.text
     assert delivered_a.json()["status"] == "DELIVERED"
-    # The 3 received units are allocated straight to the BOM, leaving no free stock.
-    assert _inventory_quantity(client, auth_headers["super"], "E2E-SHORT-A") == 0
+    # Delivery adds stock to free inventory but does not auto-allocate it.
+    assert _inventory_quantity(client, auth_headers["super"], "E2E-SHORT-A") == 3
     waiting = _get_project(client, auth_headers["user"], project["id"])
     assert waiting["status"] == "AWAITING_DELIVERY"
     assert waiting["is_inventory_ready"] is False
+    # Manually allocate the received stock against the BOM.
+    allocated_partial = client.post(
+        f"/api/v1/projects/{project['id']}/allocate-inventory",
+        headers=auth_headers["store"],
+        json={"lines": [{"item_id": partial["id"], "quantity": 3}]},
+    )
+    assert allocated_partial.status_code == 200, allocated_partial.text
+    allocated_partial = allocated_partial.json()
+    lines = {line["item"]["sku"]: line for line in allocated_partial["bom_lines"]}
+    assert lines["E2E-SHORT-A"]["quantity_allocated"] == 8
+    assert lines["E2E-SHORT-A"]["quantity_shortage"] == 0
+    assert _inventory_quantity(client, auth_headers["super"], "E2E-SHORT-A") == 0
 
     # Time Counter escalation while the project waits for the second delivery.
     now = datetime.now(ZoneInfo(settings.scheduler_timezone))
@@ -317,15 +388,29 @@ def test_workflow_shortage_purchase_delivery_alerts_and_retest(
         == 0
     )
 
-    # The final delivery allocates everything and restores the paused status.
+    # The final delivery adds stock and resumes the paused project; manual
+    # allocation then covers the remaining BOM demand.
     delivered_b = client.post(
         f"/api/v1/purchase-requests/{request_b['id']}/deliver", headers=auth_headers["admin"]
     )
     assert delivered_b.status_code == 200, delivered_b.text
-    # 4 units received and immediately allocated, leaving no free stock.
-    assert _inventory_quantity(client, auth_headers["super"], "E2E-SHORT-B") == 0
+    assert delivered_b.json()["status"] == "DELIVERED"
+    # Delivery adds stock to free inventory but does not auto-allocate it.
+    assert _inventory_quantity(client, auth_headers["super"], "E2E-SHORT-B") == 4
 
-    ready = _get_project(client, auth_headers["user"], project["id"])
+    # The delivered stock covers the remaining shortage; the request is reconciled
+    # away and the project resumes from AWAITING_DELIVERY.
+    resumed = _get_project(client, auth_headers["user"], project["id"])
+    assert resumed["status"] == "PENDING_INVENTORY"
+    assert resumed["paused_from_status"] is None
+
+    # The Store team manually allocates all received stock to complete the project.
+    ready = client.post(
+        f"/api/v1/projects/{project['id']}/allocate-inventory",
+        headers=auth_headers["store"],
+    )
+    assert ready.status_code == 200, ready.text
+    ready = ready.json()
     assert ready["status"] == "READY_FOR_PRODUCTION"
     assert ready["is_inventory_ready"] is True
     assert ready["shortage_count"] == 0
@@ -333,59 +418,25 @@ def test_workflow_shortage_purchase_delivery_alerts_and_retest(
     assert all(
         line["quantity_allocated"] == line["quantity_required"] for line in ready["bom_lines"]
     )
+    assert _inventory_quantity(client, auth_headers["super"], "E2E-SHORT-B") == 0
 
-    # Production -> failed test -> re-test -> sign-off.
-    assert (
-        client.post(
-            f"/api/v1/projects/{project['id']}/start-production", headers=auth_headers["admin"]
-        ).json()["status"]
-        == "IN_PRODUCTION"
+    # Production -> quantity-tracked stages -> automatic completion.
+    started = start_production(client, auth_headers["admin"], project["id"])
+    assert started["status"] == "IN_PRODUCTION"
+    for stage in ("STORE", "PRODUCTION", "TESTING", "QUALITY"):
+        progressed = record_stage_progress(client, auth_headers["admin"], project["id"], stage, 1)
+        assert progressed["status"] != "COMPLETED"
+    completed = record_stage_progress(
+        client,
+        auth_headers["admin"],
+        project["id"],
+        "DISPATCH",
+        1,
+        note="Dispatched and signed off",
     )
-    assert (
-        client.post(
-            f"/api/v1/projects/{project['id']}/submit-testing",
-            headers=auth_headers["admin"],
-            json={"tester_id": str(standard_users["tester"].id)},
-        ).status_code
-        == 200
-    )
-    failed = client.post(
-        f"/api/v1/projects/{project['id']}/test-result",
-        headers=auth_headers["tester"],
-        json={"result": "FAIL", "note": "Connector misalignment on unit 2"},
-    )
-    assert failed.status_code == 200, failed.text
-    assert failed.json()["status"] == "IN_PRODUCTION"
-
-    early_signoff = client.post(
-        f"/api/v1/projects/{project['id']}/complete",
-        headers=auth_headers["admin"],
-        json={"note": "Should be rejected"},
-    )
-    assert early_signoff.status_code == 409
-
-    resubmitted = client.post(
-        f"/api/v1/projects/{project['id']}/submit-testing",
-        headers=auth_headers["admin"],
-        json={"tester_id": str(standard_users["tester"].id)},
-    )
-    assert resubmitted.status_code == 200, resubmitted.text
-    assert (
-        client.post(
-            f"/api/v1/projects/{project['id']}/test-result",
-            headers=auth_headers["tester"],
-            json={"result": "PASS", "note": "Re-test passed after connector fix"},
-        ).json()["test_result"]
-        == "PASS"
-    )
-    completed = client.post(
-        f"/api/v1/projects/{project['id']}/complete",
-        headers=auth_headers["admin"],
-        json={"note": "Signed off"},
-    )
-    assert completed.status_code == 200, completed.text
-    assert completed.json()["status"] == "COMPLETED"
-    assert completed.json()["progress_percent"] == 100
+    assert completed["status"] == "COMPLETED", completed
+    assert completed["progress_percent"] == 100
+    assert completed["completed_quantity"] == 1
 
     # Audit trail for the whole purchase flow.
     request_actions = _audit_ids(
@@ -462,11 +513,23 @@ def test_workflow_rejected_purchase_can_be_replaced(
         == 200
     )
 
+    # Delivery adds stock to free inventory but does not auto-allocate it.
     ready = _get_project(client, auth_headers["user"], project["id"])
-    assert ready["status"] == "READY_FOR_PRODUCTION"
-    assert ready["is_inventory_ready"] is True
-    # Stock received for the replacement was allocated straight to the BOM.
-    assert ready["bom_lines"][0]["quantity_allocated"] == 2
+    assert ready["status"] == "PENDING_INVENTORY"
+    assert ready["paused_from_status"] is None
+    assert ready["bom_lines"][0]["quantity_allocated"] == 0
+    assert _inventory_quantity(client, auth_headers["super"], "E2E-REJECT-01") == 2
+
+    # Manual Store allocation covers the shortage.
+    allocated = client.post(
+        f"/api/v1/projects/{project['id']}/allocate-inventory",
+        headers=auth_headers["store"],
+    )
+    assert allocated.status_code == 200, allocated.text
+    allocated = allocated.json()
+    assert allocated["status"] == "READY_FOR_PRODUCTION"
+    assert allocated["is_inventory_ready"] is True
+    assert allocated["bom_lines"][0]["quantity_allocated"] == 2
     assert _inventory_quantity(client, auth_headers["super"], "E2E-REJECT-01") == 0
 
     request_actions = _audit_ids(

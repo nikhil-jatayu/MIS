@@ -5,11 +5,13 @@ import {
   ArrowLeft,
   CalendarClock,
   CheckCircle2,
+  ChevronRight,
   Circle,
   ClipboardCheck,
   Download,
   FileText,
   History,
+  Layers,
   PackageCheck,
   Paperclip,
   Pencil,
@@ -18,7 +20,6 @@ import {
   RefreshCw,
   ShieldCheck,
   ShoppingCart,
-  TriangleAlert,
   Upload,
   Users,
 } from "lucide-react";
@@ -33,7 +34,6 @@ import {
   ProjectStatusBadge,
   ProjectTypeBadge,
   PurchaseStatusBadge,
-  TestResultBadge,
 } from "@/components/badges";
 import {
   AlertBanner,
@@ -50,12 +50,14 @@ import {
 } from "@/components/ui";
 import { apiFetch, apiUrl, errorMessage } from "@/lib/api";
 import { useAuth } from "@/lib/auth";
-import { loadAllInventory } from "@/lib/loaders";
+import { loadAllBoms, loadAllInventory } from "@/lib/loaders";
 import type {
   Attachment,
   Page,
+  ProductionStage,
   ProgressLog,
   Project,
+  ProjectStatus,
   PurchaseRequest,
   UserSummary,
 } from "@/lib/types";
@@ -66,27 +68,75 @@ import {
   formatDateTime,
   isPastDate,
   pluralise,
+  projectBomName,
+  PRODUCTION_STAGE_LABELS,
   PROJECT_STATUS_LABELS,
 } from "@/lib/utils";
 
 import {
+  AllocateStockModal,
+  AttachBomModal,
+  BomDetailsModal,
   BomModal,
   CompleteProjectModal,
   EditProjectModal,
   EstimateModal,
   MembersModal,
   ProgressModal,
-  SubmitTestingModal,
-  TestResultModal,
+  RequestShortageModal,
+  StageProgressModal,
 } from "./project-modals";
 
-const FLOW = [
+function productionFlowSteps(project: Project): ProjectStatus[] {
+  const includeVerification =
+    project.status === "BOM_VERIFICATION" ||
+    (project.status === "AWAITING_DELIVERY" &&
+      project.paused_from_status === "BOM_VERIFICATION");
+  const includePreparation =
+    includeVerification ||
+    project.status === "BOM_PREPARATION" ||
+    (project.status === "AWAITING_DELIVERY" &&
+      project.paused_from_status === "BOM_PREPARATION") ||
+    project.bom_id === null;
+  const steps: ProjectStatus[] = [];
+  if (includeVerification) steps.push("BOM_VERIFICATION");
+  if (includePreparation) steps.push("BOM_PREPARATION");
+  steps.push(
+    "PENDING_INVENTORY",
+    "READY_FOR_PRODUCTION",
+    "IN_PRODUCTION",
+    "TESTING",
+    "QUALITY",
+    "DISPATCH",
+    "COMPLETED",
+  );
+  return steps;
+}
+
+const ALLOCATABLE_PROJECT_STATUSES: ProjectStatus[] = [
   "PENDING_INVENTORY",
-  "READY_FOR_PRODUCTION",
+  "AWAITING_DELIVERY",
   "IN_PRODUCTION",
+  "TESTING",
+  "QUALITY",
+  "DISPATCH",
+];
+
+const SHORTAGE_REQUEST_STATUSES: ProjectStatus[] = [
+  "PENDING_INVENTORY",
+  "AWAITING_DELIVERY",
+  "IN_PRODUCTION",
+  "TESTING",
+  "QUALITY",
+  "DISPATCH",
   "IN_TESTING",
-  "COMPLETED",
-] as const;
+];
+
+const PRODUCTION_BOM_STATUSES: ProjectStatus[] = [
+  "BOM_VERIFICATION",
+  "BOM_PREPARATION",
+  "PENDING_INVENTORY",
+];
 
 export default function ProjectDetailPage() {
   const params = useParams<{ id: string }>();
@@ -98,12 +148,20 @@ export default function ProjectDetailPage() {
   const [editOpen, setEditOpen] = useState(false);
   const [membersOpen, setMembersOpen] = useState(false);
   const [bomOpen, setBomOpen] = useState(false);
+  const [bomDetailsOpen, setBomDetailsOpen] = useState(false);
+  const [attachBomOpen, setAttachBomOpen] = useState(false);
+  const [stageProgressStage, setStageProgressStage] =
+    useState<ProductionStage | null>(null);
   const [progressOpen, setProgressOpen] = useState(false);
-  const [testingOpen, setTestingOpen] = useState(false);
-  const [resultOpen, setResultOpen] = useState(false);
   const [completeOpen, setCompleteOpen] = useState(false);
   const [startConfirmOpen, setStartConfirmOpen] = useState(false);
   const [estimateOpen, setEstimateOpen] = useState(false);
+  const [allocateOpen, setAllocateOpen] = useState(false);
+  const [shortageRequest, setShortageRequest] = useState<{
+    itemId?: string;
+    title: string;
+    description: string;
+  } | null>(null);
 
   const projectQuery = useQuery({
     queryKey: ["project", projectId],
@@ -116,12 +174,13 @@ export default function ProjectDetailPage() {
   const isMember = Boolean(
     user && project?.members.some((member) => member.user.id === user.id),
   );
-  const canAct = Boolean(isAdmin || isMember);
+  const isRndAssignee = Boolean(
+    user && project?.type === "RND" && project.assignee_id === user.id,
+  );
+  const isStoreUser = user?.department === "store";
+  const canAct = Boolean(isAdmin || isMember || isRndAssignee);
   const canEditEstimate = Boolean(
     isAdmin || (isMember && !project?.estimated_completion_edited_by_member),
-  );
-  const isTester = Boolean(
-    user && project?.assigned_tester_id === user.id,
   );
 
   const usersQuery = useQuery({
@@ -133,6 +192,12 @@ export default function ProjectDetailPage() {
   const inventoryQuery = useQuery({
     queryKey: ["inventory", "all-options"],
     queryFn: loadAllInventory,
+    enabled: isAdmin,
+  });
+
+  const bomsQuery = useQuery({
+    queryKey: ["boms", "all-options"],
+    queryFn: loadAllBoms,
     enabled: isAdmin,
   });
 
@@ -168,20 +233,63 @@ export default function ProjectDetailPage() {
     onSuccess: () => {
       refreshProject();
       setStartConfirmOpen(false);
-      toast.success("Production started");
+      toast.success("Production started. Stage quantities are now tracked.");
+    },
+    onError: (error) => toast.error(errorMessage(error)),
+  });
+
+  const verifyBom = useMutation({
+    mutationFn: () =>
+      apiFetch<Project>(`/projects/${projectId}/verify-bom`, {
+        method: "POST",
+      }),
+    onSuccess: (updated) => {
+      refreshProject();
+      if (updated.status === "PENDING_INVENTORY") {
+        toast.success(
+          "BOM verified and sent to Store for inventory allocation.",
+        );
+      } else {
+        toast.success("BOM verified. Add BOM lines to continue.");
+      }
+    },
+    onError: (error) => toast.error(errorMessage(error)),
+  });
+
+  const createShortageRequest = useMutation({
+    mutationFn: (reason: string) =>
+      apiFetch<PurchaseRequest>(
+        `/projects/${projectId}/purchase-requests/shortages`,
+        {
+          method: "POST",
+          body: JSON.stringify({ reason: reason.trim() || null }),
+        },
+      ),
+    onSuccess: (request) => {
+      refreshProject();
+      void queryClient.invalidateQueries({ queryKey: ["purchase-requests"] });
+      setShortageRequest(null);
+      const count = request.items.length;
+      toast.success(
+        `Consolidated purchase request raised for ${count} shortage component${count === 1 ? "" : "s"}`,
+      );
     },
     onError: (error) => toast.error(errorMessage(error)),
   });
 
   const createRequest = useMutation({
-    mutationFn: (itemId: string) =>
+    mutationFn: ({ itemId, reason }: { itemId: string; reason: string }) =>
       apiFetch<PurchaseRequest>(`/projects/${projectId}/purchase-requests`, {
         method: "POST",
-        body: JSON.stringify({ item_id: itemId }),
+        body: JSON.stringify({
+          item_id: itemId,
+          reason: reason.trim() || null,
+        }),
       }),
     onSuccess: () => {
       refreshProject();
       void queryClient.invalidateQueries({ queryKey: ["purchase-requests"] });
+      setShortageRequest(null);
       toast.success("Purchase request raised for the full remaining shortage");
     },
     onError: (error) => toast.error(errorMessage(error)),
@@ -263,46 +371,202 @@ export default function ProjectDetailPage() {
           tone="danger"
           title="Project unavailable"
           action={
-            <Button variant="outline" size="sm" onClick={() => projectQuery.refetch()}>
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => projectQuery.refetch()}
+            >
               <RefreshCw className="h-3.5 w-3.5" />
               Retry
             </Button>
           }
         >
-          {errorMessage(projectQuery.error, "This project could not be loaded.")}
+          {errorMessage(
+            projectQuery.error,
+            "This project could not be loaded.",
+          )}
         </AlertBanner>
       </div>
     );
   }
 
+  const isProduction = project.type === "PRODUCTION";
+  const isRnd = project.type === "RND";
+  const hasBomLines = project.bom_lines.length > 0;
+  const purchaseTotal = purchasesQuery.data?.total ?? 0;
+  const sortedStages = [...project.stages].sort(
+    (left, right) => left.sequence - right.sequence,
+  );
+  const dispatchStage = sortedStages.find(
+    (stage) => stage.stage === "DISPATCH",
+  );
+  const dispatchComplete = dispatchStage
+    ? dispatchStage.is_completed
+    : project.completed_quantity >= project.quantity;
+
   const canEditBom =
     isAdmin &&
-    project.status === "PENDING_INVENTORY" &&
-    (purchasesQuery.data?.total ?? 0) === 0;
-  const canLogProgress =
-    canAct && project.status !== "COMPLETED" && Boolean(user);
-  const canRecordResult =
-    (isTester || isAdmin) &&
-    project.status === "IN_TESTING" &&
-    !project.test_result;
-  const canComplete =
+    (isProduction
+      ? PRODUCTION_BOM_STATUSES.includes(project.status) && purchaseTotal === 0
+      : project.status !== "COMPLETED");
+  const canAttachBom =
     isAdmin &&
-    project.status === "IN_TESTING" &&
-    project.test_result === "PASS";
+    project.bom_id === null &&
+    (isProduction
+      ? PRODUCTION_BOM_STATUSES.includes(project.status) && purchaseTotal === 0
+      : project.status !== "COMPLETED");
+  const canVerifyBom =
+    isAdmin && isProduction && PRODUCTION_BOM_STATUSES.includes(project.status);
+  const canLogRndProgress =
+    isRnd &&
+    project.status === "IN_PROGRESS" &&
+    Boolean(user) &&
+    (isAdmin || isRndAssignee);
+  const canLogStageFor = (stage: Project["stages"][number]) =>
+    isProduction &&
+    project.status !== "COMPLETED" &&
+    (isAdmin || user?.department === stage.department);
+  const canComplete =
+    isAdmin && (isRnd ? project.status === "IN_PROGRESS" : dispatchComplete);
+
+  const canManageStore =
+    isProduction && Boolean(isAdmin || isMember || isStoreUser);
+
   const openRequestsByItem = new Map<string, number>();
   for (const request of purchasesQuery.data?.items ?? []) {
-    if (["PENDING", "APPROVED", "ORDERED"].includes(request.status)) {
+    if (!["PENDING", "APPROVED", "ORDERED"].includes(request.status)) continue;
+    const lines =
+      request.items.length > 0
+        ? request.items.map((line) => ({
+            itemId: line.item.id,
+            quantity: line.quantity,
+          }))
+        : request.item
+          ? [{ itemId: request.item.id, quantity: request.quantity ?? 0 }]
+          : [];
+    for (const line of lines) {
       openRequestsByItem.set(
-        request.item_id,
-        (openRequestsByItem.get(request.item_id) ?? 0) + request.quantity,
+        line.itemId,
+        (openRequestsByItem.get(line.itemId) ?? 0) + line.quantity,
       );
     }
   }
-  const flowStatus =
-    project.status === "AWAITING_DELIVERY"
-      ? (project.paused_from_status ?? "READY_FOR_PRODUCTION")
-      : project.status;
-  const flowIndex = FLOW.indexOf(flowStatus as (typeof FLOW)[number]);
+
+  const unrequestedShortageByLine = new Map(
+    project.bom_lines.map((line) => [
+      line.item.id,
+      Math.max(
+        line.quantity_required -
+          line.quantity_allocated -
+          line.item.quantity_available -
+          (openRequestsByItem.get(line.item.id) ?? 0),
+        0,
+      ),
+    ]),
+  );
+  const totalRemainingShortage = Array.from(
+    unrequestedShortageByLine.values(),
+  ).reduce((total, quantity) => total + quantity, 0);
+  const canAllocateStock =
+    Boolean(isAdmin || isStoreUser) &&
+    ALLOCATABLE_PROJECT_STATUSES.includes(project.status) &&
+    hasBomLines &&
+    project.bom_lines.some(
+      (line) =>
+        line.quantity_allocated < line.quantity_required &&
+        line.item.quantity_available > 0,
+    );
+  const canRaiseShortage =
+    canManageStore &&
+    SHORTAGE_REQUEST_STATUSES.includes(project.status) &&
+    hasBomLines &&
+    totalRemainingShortage > 0;
+  const shortageBomLines = project.bom_lines.filter(
+    (line) => line.quantity_shortage > 0,
+  );
+  const coveredBomLineCount = project.bom_lines.filter(
+    (line) => line.quantity_allocated >= line.quantity_required,
+  ).length;
+  const openShortageRequestQuantity = project.bom_lines.reduce(
+    (total, line) => total + (openRequestsByItem.get(line.item.id) ?? 0),
+    0,
+  );
+  const totalRequiredQuantity = project.bom_lines.reduce(
+    (total, line) => total + line.quantity_required,
+    0,
+  );
+  const totalAllocatedQuantity = project.bom_lines.reduce(
+    (total, line) => total + line.quantity_allocated,
+    0,
+  );
+
+  const bomStateValue = !hasBomLines
+    ? "No BOM"
+    : project.is_inventory_ready
+      ? "Ready"
+      : "Shortages";
+  const bomStateHint = !hasBomLines
+    ? isProduction
+      ? "BOM preparation required"
+      : "No material list yet"
+    : project.is_inventory_ready
+      ? "All BOM lines allocated"
+      : `${pluralise(project.shortage_count, "BOM line")} short`;
+  const bomStateTone = !hasBomLines
+    ? "bg-slate-100 text-slate-600"
+    : project.is_inventory_ready
+      ? "bg-emerald-50 text-emerald-700"
+      : "bg-amber-50 text-amber-700";
+
+  const bomCardDescription = isProduction
+    ? !hasBomLines
+      ? project.bom_id
+        ? "Add BOM lines, then verify the BOM to continue to inventory allocation."
+        : "Attach a BOM template or add lines during BOM preparation."
+      : project.is_inventory_ready
+        ? "Every required item is fully allocated."
+        : "Store or Admin can allocate available stock for whole or partial units or raise one consolidated purchase request for remaining shortages."
+    : !hasBomLines
+      ? "BOM is optional for R&D projects; attach a template or add lines any time before completion."
+      : project.is_inventory_ready
+        ? "All listed materials are allocated."
+        : "Raise a purchase request for remaining shortages.";
+
+  const rndFlow: ProjectStatus[] = ["IN_PROGRESS", "COMPLETED"];
+  const flowSteps = isRnd ? rndFlow : productionFlowSteps(project);
+  let flowStatus: ProjectStatus = project.status;
+  if (!isRnd) {
+    if (flowStatus === "AWAITING_DELIVERY") {
+      flowStatus = project.paused_from_status ?? "READY_FOR_PRODUCTION";
+    }
+    if (flowStatus === "IN_TESTING") flowStatus = "TESTING";
+  }
+  const flowIndex = flowSteps.includes(flowStatus)
+    ? flowSteps.indexOf(flowStatus)
+    : 0;
+
+  const stageRowForModal = stageProgressStage
+    ? sortedStages.find((stage) => stage.stage === stageProgressStage)
+    : undefined;
+
+  const canStartProduction =
+    isAdmin &&
+    isProduction &&
+    (project.status === "READY_FOR_PRODUCTION" ||
+      (project.status === "PENDING_INVENTORY" &&
+        project.allocated_units > 0));
+
+  const showWorkflowFooter =
+    isRnd ||
+    Boolean(canComplete) ||
+    canStartProduction ||
+    (isProduction &&
+      !isAdmin &&
+      (project.status === "READY_FOR_PRODUCTION" ||
+        (project.status === "PENDING_INVENTORY" &&
+          project.allocated_units > 0) ||
+        project.status === "IN_PRODUCTION")) ||
+    project.status === "COMPLETED";
 
   return (
     <div className="animate-rise-in">
@@ -326,7 +590,12 @@ export default function ProjectDetailPage() {
         description={project.description || "No project description."}
         actions={
           <>
-            <Button variant="ghost" size="icon" onClick={performRefresh} title="Refresh">
+            <Button
+              variant="ghost"
+              size="icon"
+              onClick={performRefresh}
+              title="Refresh"
+            >
               <RefreshCw className="h-4 w-4" />
             </Button>
             {isAdmin ? (
@@ -344,11 +613,15 @@ export default function ProjectDetailPage() {
             {project && canEditEstimate ? (
               <Button variant="outline" onClick={() => setEstimateOpen(true)}>
                 <CalendarClock className="h-4 w-4" />
-                {project.estimated_completion_date ? "Revise estimate" : "Set estimate"}
+                {project.estimated_completion_date
+                  ? "Revise estimate"
+                  : "Set estimate"}
               </Button>
             ) : null}
             {!isAdmin && project?.estimated_completion_edited_by_member ? (
-              <span className="text-[11px] text-slate-400">Estimate locked</span>
+              <span className="text-[11px] text-slate-400">
+                Estimate locked
+              </span>
             ) : null}
           </>
         }
@@ -358,10 +631,24 @@ export default function ProjectDetailPage() {
         <SummaryCard
           icon={ClipboardCheck}
           label="Progress"
-          value={`${project.progress_percent}%`}
-          hint={`${pluralise(project.pending_days, "day")} since status update`}
+          value={
+            isProduction
+              ? `${project.progress_percent}%`
+              : project.status === "COMPLETED"
+                ? "100%"
+                : project.progress_percent > 0
+                  ? `${project.progress_percent}%`
+                  : "In progress"
+          }
+          hint={
+            isProduction
+              ? `${project.completed_quantity} / ${project.quantity} units completed`
+              : `Update-based tracking · ${project.assignee?.name ?? "Unassigned"}`
+          }
         >
-          <ProgressBar value={project.progress_percent} className="mt-3" />
+          {project.progress_percent > 0 ? (
+            <ProgressBar value={project.progress_percent} className="mt-3" />
+          ) : null}
         </SummaryCard>
         <SummaryCard
           icon={CalendarClock}
@@ -382,26 +669,28 @@ export default function ProjectDetailPage() {
         />
         <SummaryCard
           icon={PackageCheck}
-          label="Inventory"
-          value={project.is_inventory_ready ? "Ready" : "Shortages"}
-          hint={
-            project.is_inventory_ready
-              ? "All BOM lines allocated"
-              : `${pluralise(project.shortage_count, "BOM line")} short`
-          }
-          tone={
-            project.is_inventory_ready
-              ? "bg-emerald-50 text-emerald-700"
-              : "bg-amber-50 text-amber-700"
-          }
+          label="BOM & inventory"
+          value={bomStateValue}
+          hint={bomStateHint}
+          tone={bomStateTone}
         />
-        <SummaryCard
-          icon={Users}
-          label="Team"
-          value={String(project.members.length)}
-          hint={`Created by ${project.creator.name}`}
-          tone="bg-violet-50 text-violet-700"
-        />
+        {isProduction ? (
+          <SummaryCard
+            icon={Users}
+            label="Team"
+            value={String(project.members.length)}
+            hint={`Created by ${project.creator.name}`}
+            tone="bg-violet-50 text-violet-700"
+          />
+        ) : (
+          <SummaryCard
+            icon={Users}
+            label="Assignee"
+            value={project.assignee?.name ?? "Unassigned"}
+            hint={`Created by ${project.creator.name}`}
+            tone="bg-violet-50 text-violet-700"
+          />
+        )}
       </div>
 
       {project.status === "AWAITING_DELIVERY" ? (
@@ -418,7 +707,8 @@ export default function ProjectDetailPage() {
           }
         >
           {project.delay_reason || "No delay reason recorded."} The project will
-          resume automatically when ordered material is delivered and allocated.
+          resume once open requests are closed and stock is allocated by the
+          Store team.
         </AlertBanner>
       ) : null}
 
@@ -426,125 +716,296 @@ export default function ProjectDetailPage() {
         <div className="space-y-6">
           <Card>
             <CardHeader
-              title="Bill of materials & inventory"
-              description={
-                project.is_inventory_ready
-                  ? "Every required item is fully allocated."
-                  : "Raise a purchase request for each remaining shortage."
+              title={
+                <span className="flex flex-wrap items-center gap-2">
+                  Bill of materials &amp; inventory
+                  {isProduction ? (
+                    project.bom ? (
+                      <Badge className="border-sky-200 bg-sky-50 text-sky-700">
+                        {project.bom.name}
+                      </Badge>
+                    ) : (
+                      <Badge className="border-slate-200 bg-slate-50 text-slate-500">
+                        No template attached
+                      </Badge>
+                    )
+                  ) : (
+                    <Badge className="border-sky-200 bg-sky-50 text-sky-700">
+                      {projectBomName(project)}
+                    </Badge>
+                  )}
+                </span>
               }
+              description={bomCardDescription}
               action={
-                isAdmin ? (
-                  <Button
-                    variant="outline"
-                    size="sm"
-                    onClick={() => setBomOpen(true)}
-                    disabled={!canEditBom || inventoryQuery.isLoading}
-                    title={
-                      canEditBom
-                        ? "Edit BOM"
-                        : "BOM is locked after production starts or a purchase request is raised"
-                    }
-                  >
-                    <Pencil className="h-3.5 w-3.5" />
-                    Edit BOM
-                  </Button>
-                ) : null
+                <div className="flex flex-wrap items-center gap-2">
+                  {canAllocateStock ? (
+                    <Button
+                      variant="primary"
+                      size="sm"
+                      onClick={() => setAllocateOpen(true)}
+                      title="Allocate available stock for whole units or a partial production batch"
+                    >
+                      <PackageCheck className="h-3.5 w-3.5" />
+                      Allocate stock
+                    </Button>
+                  ) : isAdmin && canVerifyBom ? (
+                    <Button
+                      variant="primary"
+                      size="sm"
+                      onClick={() => verifyBom.mutate()}
+                      loading={verifyBom.isPending}
+                      disabled={!hasBomLines || verifyBom.isPending}
+                      title={
+                        hasBomLines
+                          ? "Verify BOM and send to Store for inventory allocation"
+                          : "Add BOM lines or attach a template first"
+                      }
+                    >
+                      <ShieldCheck className="h-3.5 w-3.5" />
+                      Verify BOM
+                    </Button>
+                  ) : null}
+                  {canRaiseShortage ? (
+                    <Button
+                      variant={canAllocateStock ? "outline" : "primary"}
+                      size="sm"
+                      onClick={() =>
+                        setShortageRequest({
+                          title: "Request all shortages",
+                          description: project.name,
+                        })
+                      }
+                      loading={createShortageRequest.isPending}
+                      disabled={
+                        createShortageRequest.isPending ||
+                        purchasesQuery.isLoading
+                      }
+                      title="Raise one consolidated purchase request covering every remaining shortage component"
+                    >
+                      <ShoppingCart className="h-3.5 w-3.5" />
+                      Request all shortages
+                    </Button>
+                  ) : null}
+                </div>
               }
             />
-            {project.bom_lines.length === 0 ? (
+            {!hasBomLines ? (
               <EmptyState
                 icon={<PackageCheck className="h-5 w-5" />}
-                title="No material required"
-                description="This project has no BOM lines, so it is treated as inventory-ready."
+                title={
+                  isProduction ? "No BOM lines yet" : "No material requirements"
+                }
+                description={
+                  isProduction
+                    ? project.bom_id
+                      ? "Add BOM lines with Edit BOM, then verify the BOM to continue to inventory allocation."
+                      : "Attach a BOM template or add lines with Edit BOM during BOM preparation. Production can start once the BOM is verified and inventory is allocated."
+                    : "BOM is optional for R&D. Attach a template or add direct material lines if procurement is needed."
+                }
+                action={
+                  isAdmin && (canAttachBom || canEditBom) ? (
+                    <div className="flex flex-wrap justify-center gap-2">
+                      {canAttachBom ? (
+                        <Button
+                          variant="outline"
+                          size="sm"
+                          onClick={() => setAttachBomOpen(true)}
+                          disabled={bomsQuery.isLoading}
+                        >
+                          <Layers className="h-3.5 w-3.5" />
+                          Attach BOM template
+                        </Button>
+                      ) : null}
+                      {canEditBom ? (
+                        <Button
+                          variant="outline"
+                          size="sm"
+                          onClick={() => setBomOpen(true)}
+                          disabled={inventoryQuery.isLoading}
+                        >
+                          <Pencil className="h-3.5 w-3.5" />
+                          Edit BOM
+                        </Button>
+                      ) : null}
+                    </div>
+                  ) : undefined
+                }
               />
             ) : (
-              <div className="overflow-x-auto">
-                <table className="w-full min-w-[640px] text-left text-sm">
-                  <thead className="bg-slate-50 text-[10px] font-semibold tracking-wide text-slate-500 uppercase">
-                    <tr>
-                      <th className="px-5 py-3">Item</th>
-                      <th className="px-3 py-3 text-right">Required</th>
-                      <th className="px-3 py-3 text-right">Allocated</th>
-                      <th className="px-3 py-3 text-right">Shortage</th>
-                      <th className="px-5 py-3 text-right">Action</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-slate-100">
-                    {project.bom_lines.map((line) => {
-                      const openQty = openRequestsByItem.get(line.item.id) ?? 0;
-                      const remaining = Math.max(line.quantity_shortage - openQty, 0);
-                      return (
-                        <tr key={line.id} className="align-middle">
-                          <td className="px-5 py-3">
-                            <p className="font-medium text-slate-900">{line.item.name}</p>
-                            <p className="mt-0.5 font-mono text-[10px] text-slate-500">
-                              {line.item.sku} · {line.item.quantity_available} in stock
-                            </p>
-                          </td>
-                          <td className="px-3 py-3 text-right text-slate-700">
-                            {line.quantity_required}
-                          </td>
-                          <td className="px-3 py-3 text-right font-semibold text-slate-900">
-                            {line.quantity_allocated}
-                          </td>
-                          <td className="px-3 py-3 text-right">
-                            {line.quantity_shortage > 0 ? (
-                              <span className="inline-flex items-center gap-1 rounded-full bg-amber-50 px-2 py-0.5 text-[11px] font-bold text-amber-700">
-                                <TriangleAlert className="h-3 w-3" />
-                                {line.quantity_shortage}
-                              </span>
-                            ) : (
-                              <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-emerald-700">
-                                <CheckCircle2 className="h-3.5 w-3.5" />
-                                None
-                              </span>
-                            )}
-                          </td>
-                          <td className="px-5 py-3 text-right">
-                            {openQty > 0 ? (
-                              <span className="text-[10px] font-medium text-slate-500">
-                                {openQty} requested
-                              </span>
-                            ) : null}
-                            {remaining > 0 && canAct ? (
-                              <Button
-                                variant="outline"
-                                size="sm"
-                                className="ml-2"
-                                onClick={() => createRequest.mutate(line.item.id)}
-                                loading={
-                                  createRequest.isPending &&
-                                  createRequest.variables === line.item.id
-                                }
-                                disabled={purchasesQuery.isLoading}
-                              >
-                                <ShoppingCart className="h-3.5 w-3.5" />
-                                Request {remaining}
-                              </Button>
-                            ) : remaining > 0 ? (
-                              <span className="text-[11px] text-slate-400">
-                                Assigned team only
-                              </span>
-                            ) : null}
-                          </td>
-                        </tr>
-                      );
-                    })}
-                  </tbody>
-                </table>
+              <div className="p-5">
+                <button
+                  type="button"
+                  onClick={() => setBomDetailsOpen(true)}
+                  className="group flex w-full items-center justify-between gap-3 text-left"
+                >
+                  <span className="flex min-w-0 items-center gap-3">
+                    <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-sky-50 text-sky-700">
+                      <PackageCheck className="h-4 w-4" />
+                    </span>
+                    <span className="min-w-0">
+                      <span className="block truncate text-sm font-semibold text-slate-900">
+                        {projectBomName(project)}
+                      </span>
+                      <span className="mt-0.5 block text-xs text-slate-500">
+                        {project.bom_lines.length} component
+                        {project.bom_lines.length === 1 ? "" : "s"} ·{" "}
+                        {coveredBomLineCount} of {project.bom_lines.length}{" "}
+                        covered · {totalAllocatedQuantity}/
+                        {totalRequiredQuantity} qty allocated ·{" "}
+                        {shortageBomLines.length} short
+                        {openShortageRequestQuantity > 0
+                          ? ` · ${openShortageRequestQuantity} qty requested`
+                          : ""}
+                      </span>
+                    </span>
+                  </span>
+                  <span className="inline-flex shrink-0 items-center gap-1 text-xs font-semibold text-[#0f5c73] group-hover:underline">
+                    View components
+                    <ChevronRight className="h-4 w-4 transition group-hover:translate-x-0.5" />
+                  </span>
+                </button>
               </div>
             )}
           </Card>
 
+          {isProduction ? (
+            <Card>
+              <CardHeader
+                title="Production stages"
+                description={
+                  sortedStages.length > 0
+                    ? `${project.completed_quantity} of ${project.quantity} units completed through Packaging`
+                    : "Stage quantity tracking begins when production starts"
+                }
+                action={
+                  sortedStages.length > 0 ? (
+                    <Badge className="border-indigo-200 bg-indigo-50 text-indigo-700">
+                      {project.completed_quantity}/{project.quantity} units
+                    </Badge>
+                  ) : undefined
+                }
+              />
+              {sortedStages.length === 0 ? (
+                <EmptyState
+                  icon={<ClipboardCheck className="h-5 w-5" />}
+                  title="Production has not started"
+                  description={
+                    project.status === "READY_FOR_PRODUCTION"
+                      ? "An Admin can start production once the project is ready."
+                      : "Stages are created automatically when production starts and will appear here."
+                  }
+                />
+              ) : (
+                <div className="overflow-x-auto">
+                  <table className="w-full min-w-[820px] text-left text-sm">
+                    <thead className="bg-slate-50 text-[10px] font-semibold tracking-wide text-slate-500 uppercase">
+                      <tr>
+                        <th className="px-5 py-3">Stage</th>
+                        <th className="px-3 py-3 text-right">Received</th>
+                        <th className="px-3 py-3 text-right">Completed</th>
+                        <th className="px-3 py-3 text-right">Remaining</th>
+                        <th className="px-3 py-3">Progress</th>
+                        <th className="px-3 py-3">Status</th>
+                        <th className="px-5 py-3 text-right">Action</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100">
+                      {sortedStages.map((stage) => {
+                        const stageComplete = stage.is_completed;
+                        const stageStarted = stage.quantity_received > 0;
+                        const stateLabel = stageComplete
+                          ? "Completed"
+                          : stageStarted
+                            ? "In progress"
+                            : "Waiting";
+                        const stateClass = stageComplete
+                          ? "border-emerald-200 bg-emerald-50 text-emerald-700"
+                          : stageStarted
+                            ? "border-indigo-200 bg-indigo-50 text-indigo-700"
+                            : "border-slate-200 bg-slate-50 text-slate-500";
+                        return (
+                          <tr key={stage.id} className="align-middle">
+                            <td className="px-5 py-3">
+                              <p className="font-medium text-slate-900">
+                                {PRODUCTION_STAGE_LABELS[stage.stage]}
+                              </p>
+                              <div className="mt-1 flex flex-wrap items-center gap-1.5">
+                                <DepartmentBadge
+                                  department={stage.department}
+                                />
+                              </div>
+                            </td>
+                            <td className="px-3 py-3 text-right tabular-nums text-slate-700">
+                              {stage.quantity_received}
+                            </td>
+                            <td className="px-3 py-3 text-right tabular-nums font-semibold text-slate-900">
+                              {stage.quantity_completed}
+                            </td>
+                            <td className="px-3 py-3 text-right tabular-nums text-slate-600">
+                              {stage.quantity_remaining}
+                            </td>
+                            <td className="px-3 py-3">
+                              <div className="flex min-w-28 items-center gap-2">
+                                <ProgressBar
+                                  value={stage.progress_percent}
+                                  className="flex-1"
+                                />
+                                <span className="w-12 text-right text-[11px] tabular-nums text-slate-500">
+                                  {stage.progress_percent}%
+                                </span>
+                              </div>
+                            </td>
+                            <td className="px-3 py-3">
+                              <Badge className={stateClass}>{stateLabel}</Badge>
+                            </td>
+                            <td className="px-5 py-3 text-right">
+                              {!stageComplete &&
+                              stageStarted &&
+                              canLogStageFor(stage) ? (
+                                <Button
+                                  variant="outline"
+                                  size="sm"
+                                  onClick={() =>
+                                    setStageProgressStage(stage.stage)
+                                  }
+                                >
+                                  <Plus className="h-3.5 w-3.5" />
+                                  Log
+                                </Button>
+                              ) : !stageComplete && stageStarted ? (
+                                <span className="text-[10px] text-slate-400">
+                                  {PRODUCTION_STAGE_LABELS[stage.stage]} team
+                                </span>
+                              ) : null}
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </Card>
+          ) : null}
+
           <Card>
             <CardHeader
               title="Progress log"
-              description="Append-only history of project updates"
+              description={
+                isRnd
+                  ? "Append-only history of R&D milestone and progress updates"
+                  : "Append-only history of stage quantity updates"
+              }
               action={
-                canLogProgress ? (
-                  <Button variant="outline" size="sm" onClick={() => setProgressOpen(true)}>
+                isRnd && canLogRndProgress ? (
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    onClick={() => setProgressOpen(true)}
+                  >
                     <Plus className="h-3.5 w-3.5" />
-                    Log progress
+                    Log update
                   </Button>
                 ) : null
               }
@@ -564,13 +1025,22 @@ export default function ProjectDetailPage() {
               <EmptyState
                 icon={<History className="h-5 w-5" />}
                 title="No progress updates yet"
-                description="Assigned team members can append notes and percentage progress."
+                description={
+                  isRnd
+                    ? canLogRndProgress
+                      ? "Log milestone or status updates; progress % is optional. 100% is set at Admin sign-off."
+                      : "R&D updates logged by the assignee or an Admin will appear here."
+                    : "Stage quantity updates logged from the Production stages card will appear here."
+                }
               />
             ) : (
               <>
                 <div className="p-5">
                   {progressQuery.data.items.map((log, index) => (
-                    <div key={log.id} className="relative flex gap-3 pb-5 last:pb-0">
+                    <div
+                      key={log.id}
+                      className="relative flex gap-3 pb-5 last:pb-0"
+                    >
                       {index < progressQuery.data.items.length - 1 ? (
                         <span className="absolute top-8 bottom-0 left-4 w-px bg-slate-200" />
                       ) : null}
@@ -585,9 +1055,26 @@ export default function ProjectDetailPage() {
                               {formatDateTime(log.created_at)}
                             </p>
                           </div>
-                          <Badge className="border-teal-200 bg-teal-50 text-teal-700">
-                            {log.progress_percent}%
-                          </Badge>
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            {log.stage ? (
+                              <>
+                                <Badge className="border-indigo-200 bg-indigo-50 text-indigo-700">
+                                  {PRODUCTION_STAGE_LABELS[log.stage]}
+                                </Badge>
+                                <Badge className="border-teal-200 bg-teal-50 text-teal-700">
+                                  {log.quantity_completed ?? 0}/
+                                  {log.quantity_received ?? 0}
+                                  {log.progress_percent !== null
+                                    ? ` · ${log.progress_percent}%`
+                                    : ""}
+                                </Badge>
+                              </>
+                            ) : log.progress_percent !== null ? (
+                              <Badge className="border-teal-200 bg-teal-50 text-teal-700">
+                                {log.progress_percent}%
+                              </Badge>
+                            ) : null}
+                          </div>
                         </div>
                         <p className="mt-1.5 text-xs leading-5 whitespace-pre-wrap text-slate-600">
                           {log.note}
@@ -607,7 +1094,8 @@ export default function ProjectDetailPage() {
                       Previous
                     </Button>
                     <span className="text-[11px] text-slate-500">
-                      Page {progressQuery.data.page} of {progressQuery.data.pages}
+                      Page {progressQuery.data.page} of{" "}
+                      {progressQuery.data.pages}
                     </span>
                     <Button
                       variant="outline"
@@ -705,17 +1193,26 @@ export default function ProjectDetailPage() {
           <Card>
             <CardHeader
               title="Workflow"
-              description={PROJECT_STATUS_LABELS[project.status]}
+              description={
+                isRnd
+                  ? project.assignee
+                    ? `Milestone tracking · assigned to ${project.assignee.name}`
+                    : "Milestone tracking · no assignee"
+                  : PROJECT_STATUS_LABELS[project.status]
+              }
             />
             <div className="p-5">
               <ol className="space-y-0">
-                {FLOW.map((step, index) => {
+                {flowSteps.map((step, index) => {
                   const active = index === flowIndex;
                   const complete =
                     index < flowIndex || project.status === "COMPLETED";
                   return (
-                    <li key={step} className="relative flex gap-3 pb-5 last:pb-0">
-                      {index < FLOW.length - 1 ? (
+                    <li
+                      key={step}
+                      className="relative flex gap-3 pb-5 last:pb-0"
+                    >
+                      {index < flowSteps.length - 1 ? (
                         <span
                           className={cn(
                             "absolute top-6 bottom-0 left-[11px] w-px",
@@ -763,103 +1260,103 @@ export default function ProjectDetailPage() {
                 })}
               </ol>
 
-              <div className="mt-4 space-y-2 border-t border-slate-100 pt-4">
-                {isAdmin && project.status === "READY_FOR_PRODUCTION" ? (
-                  <Button
-                    className="w-full"
-                    onClick={() => setStartConfirmOpen(true)}
-                    loading={startProduction.isPending}
-                  >
-                    <Play className="h-4 w-4" />
-                    Start production
-                  </Button>
-                ) : null}
-                {isAdmin && project.status === "IN_PRODUCTION" ? (
-                  <Button className="w-full" onClick={() => setTestingOpen(true)}>
-                    <ClipboardCheck className="h-4 w-4" />
-                    Submit for testing
-                  </Button>
-                ) : null}
-                {project.status === "IN_TESTING" && !project.test_result ? (
-                  canRecordResult ? (
+              {isRnd && project.status === "IN_PROGRESS" ? (
+                <div className="mt-4 rounded-xl border border-violet-100 bg-violet-50/60 p-3">
+                  <div className="flex items-center justify-between text-xs">
+                    <span className="font-semibold text-slate-800">
+                      R&D tracking
+                    </span>
+                    <span className="font-bold text-slate-900">
+                      {project.progress_percent > 0
+                        ? `${project.progress_percent}%`
+                        : "Update-based"}
+                    </span>
+                  </div>
+                  {project.progress_percent > 0 ? (
+                    <ProgressBar
+                      value={project.progress_percent}
+                      className="mt-2"
+                    />
+                  ) : null}
+                  <p className="mt-2 text-[11px] leading-5 text-slate-600">
+                    {project.assignee
+                      ? `${project.assignee.name} is the assigned person.`
+                      : "No assignee is set."}{" "}
+                    R&D is tracked through milestone and status updates.
+                    Progress percentage is optional; 100% is set at Admin
+                    sign-off.
+                  </p>
+                  {!isAdmin && !isRndAssignee ? (
+                    <p className="mt-1 text-[11px] font-medium text-slate-500">
+                      Only the assigned person or an Admin can log progress.
+                    </p>
+                  ) : null}
+                </div>
+              ) : null}
+
+              {showWorkflowFooter ? (
+                <div className="mt-4 space-y-2 border-t border-slate-100 pt-4">
+                  {canStartProduction ? (
+                    <Button
+                      className="w-full"
+                      onClick={() => setStartConfirmOpen(true)}
+                      loading={startProduction.isPending}
+                    >
+                      <Play className="h-4 w-4" />
+                      Start production
+                    </Button>
+                  ) : null}
+                  {canComplete ? (
                     <Button
                       className="w-full"
                       variant="success"
-                      onClick={() => setResultOpen(true)}
+                      onClick={() => setCompleteOpen(true)}
                     >
-                      <ClipboardCheck className="h-4 w-4" />
-                      Record test result
+                      <ShieldCheck className="h-4 w-4" />
+                      Sign off as completed
                     </Button>
-                  ) : (
-                    <AlertBanner tone="info">
-                      Waiting for the assigned Tester to record a result.
-                    </AlertBanner>
-                  )
-                ) : null}
-                {canComplete ? (
-                  <Button
-                    className="w-full"
-                    variant="success"
-                    onClick={() => setCompleteOpen(true)}
-                  >
-                    <ShieldCheck className="h-4 w-4" />
-                    Sign off as completed
-                  </Button>
-                ) : null}
-                {project.status === "COMPLETED" ? (
-                  <div className="flex items-center gap-2 rounded-lg bg-emerald-50 px-3 py-2 text-xs font-semibold text-emerald-800">
-                    <CheckCircle2 className="h-4 w-4" />
-                    Project completed
-                  </div>
-                ) : null}
-                {!isAdmin && project.status === "IN_PRODUCTION" ? (
-                  <p className="text-[11px] leading-5 text-slate-500">
-                    An Admin must submit this project for testing.
-                  </p>
-                ) : null}
-                {!isAdmin && project.status === "READY_FOR_PRODUCTION" ? (
-                  <p className="text-[11px] leading-5 text-slate-500">
-                    An Admin will start production when the team is ready.
-                  </p>
-                ) : null}
-              </div>
+                  ) : null}
+                  {project.status === "COMPLETED" ? (
+                    <div className="flex items-center gap-2 rounded-lg bg-emerald-50 px-3 py-2 text-xs font-semibold text-emerald-800">
+                      <CheckCircle2 className="h-4 w-4" />
+                      Project completed
+                    </div>
+                  ) : null}
+                  {isProduction &&
+                  !isAdmin &&
+                  (project.status === "READY_FOR_PRODUCTION" ||
+                    (project.status === "PENDING_INVENTORY" &&
+                      project.allocated_units > 0)) ? (
+                    <p className="text-[11px] leading-5 text-slate-500">
+                      An Admin can start production for the allocated units
+                      when the team is ready.
+                    </p>
+                  ) : null}
+                  {isProduction &&
+                  !isAdmin &&
+                  project.status !== "READY_FOR_PRODUCTION" &&
+                  !(
+                    project.status === "PENDING_INVENTORY" &&
+                    project.allocated_units > 0
+                  ) ? (
+                    <p className="text-[11px] leading-5 text-slate-500">
+                      Each department logs its own workflow stage. An Admin
+                      signs off the project once Dispatch is complete.
+                    </p>
+                  ) : null}
+                </div>
+              ) : null}
             </div>
           </Card>
-
-          {project.test_result ? (
-            <Card>
-              <CardHeader
-                title="Testing"
-                description={
-                  project.tested_at
-                    ? `Recorded ${formatDateTime(project.tested_at)}`
-                    : undefined
-                }
-                action={<TestResultBadge result={project.test_result} />}
-              />
-              <div className="space-y-3 p-5">
-                <p className="text-xs leading-5 whitespace-pre-wrap text-slate-600">
-                  {project.test_note}
-                </p>
-                {project.tester ? (
-                  <p className="text-[11px] text-slate-400">
-                    Tester: {project.tester.name}
-                  </p>
-                ) : null}
-                {project.test_result === "FAIL" &&
-                project.status === "IN_PRODUCTION" ? (
-                  <AlertBanner tone="warning">
-                    Rework required. An Admin can resubmit for testing once ready.
-                  </AlertBanner>
-                ) : null}
-              </div>
-            </Card>
-          ) : null}
 
           <Card>
             <CardHeader
               title="Team"
-              description={`${project.members.length} assigned`}
+              description={
+                isRnd
+                  ? `${project.members.length} assigned · assignee must remain a member`
+                  : `${project.members.length} assigned`
+              }
               action={
                 isAdmin ? (
                   <Button
@@ -874,7 +1371,10 @@ export default function ProjectDetailPage() {
             />
             <div className="divide-y divide-slate-100">
               {project.members.map((member) => (
-                <div key={member.id} className="flex items-center gap-3 px-5 py-3">
+                <div
+                  key={member.id}
+                  className="flex items-center gap-3 px-5 py-3"
+                >
                   <Avatar name={member.user.name} />
                   <div className="min-w-0 flex-1">
                     <p className="truncate text-xs font-semibold text-slate-900">
@@ -884,10 +1384,17 @@ export default function ProjectDetailPage() {
                       {member.user.email}
                     </p>
                   </div>
-                  <DepartmentBadge
-                    department={member.department}
-                    other={member.user.department_other}
-                  />
+                  <div className="flex shrink-0 items-center gap-1.5">
+                    {isRnd && project.assignee_id === member.user.id ? (
+                      <Badge className="border-violet-200 bg-violet-50 text-violet-700">
+                        Assignee
+                      </Badge>
+                    ) : null}
+                    <DepartmentBadge
+                      department={member.department}
+                      other={member.user.department_other}
+                    />
+                  </div>
                 </div>
               ))}
             </div>
@@ -915,23 +1422,54 @@ export default function ProjectDetailPage() {
               <EmptyState
                 icon={<ShoppingCart className="h-5 w-5" />}
                 title="No purchase requests"
-                description="Shortages can be raised directly from the BOM table."
+                description="Shortages can be raised directly from the BOM line."
               />
             ) : (
               <div className="divide-y divide-slate-100">
-                {purchasesQuery.data.items.slice(0, 5).map((request) => (
-                  <div key={request.id} className="px-5 py-3">
-                    <div className="flex items-center justify-between gap-3">
-                      <p className="truncate text-xs font-semibold text-slate-900">
-                        {request.item.name}
-                      </p>
-                      <PurchaseStatusBadge status={request.status} />
-                    </div>
-                    <p className="mt-0.5 text-[10px] text-slate-400">
-                      Qty {request.quantity} · {formatDate(request.created_at)}
-                    </p>
-                  </div>
-                ))}
+                {purchasesQuery.data.items.slice(0, 5).map((request) => {
+                  const lines =
+                    request.items.length > 0
+                      ? request.items
+                      : request.item
+                        ? [
+                            {
+                              id: request.item.id,
+                              item: request.item,
+                              quantity: request.quantity ?? 0,
+                            },
+                          ]
+                        : [];
+                  const totalQuantity = lines.reduce(
+                    (total, line) => total + line.quantity,
+                    0,
+                  );
+                  const label =
+                    lines.length === 1
+                      ? lines[0].item.name
+                      : lines.length > 1
+                        ? `${lines.length} shortage components`
+                        : "No items";
+                  return (
+                    <Link
+                      key={request.id}
+                      href={`/purchases/${request.id}`}
+                      className="flex items-center justify-between gap-3 px-5 py-3 transition hover:bg-slate-50/80"
+                    >
+                      <span className="min-w-0">
+                        <span className="block truncate text-xs font-semibold text-slate-900">
+                          {label}
+                        </span>
+                        <span className="mt-0.5 block text-[10px] text-slate-400">
+                          Qty {totalQuantity} · {formatDate(request.created_at)}
+                        </span>
+                      </span>
+                      <span className="flex shrink-0 items-center gap-2">
+                        <PurchaseStatusBadge status={request.status} />
+                        <ChevronRight className="h-3.5 w-3.5 text-slate-400" />
+                      </span>
+                    </Link>
+                  );
+                })}
               </div>
             )}
           </Card>
@@ -940,14 +1478,24 @@ export default function ProjectDetailPage() {
             <CardHeader title="Project record" />
             <dl className="space-y-2.5 p-5 text-xs">
               <RecordRow label="Created by" value={project.creator.name} />
-              <RecordRow label="Created" value={formatDateTime(project.created_at)} />
-              <RecordRow label="Start date" value={formatDate(project.start_date, "Not set")} />
-              <RecordRow label="Deadline" value={formatDate(project.end_date, "Not set")} />
+              <RecordRow
+                label="Created"
+                value={formatDateTime(project.created_at)}
+              />
+              <RecordRow
+                label="Start date"
+                value={formatDate(project.start_date, "Not set")}
+              />
+              <RecordRow
+                label="Deadline"
+                value={formatDate(project.end_date, "Not set")}
+              />
               <RecordRow
                 label="Estimated completion"
                 value={formatDate(project.estimated_completion_date, "Not set")}
               />
-              {project.estimate_setter && project.estimated_completion_set_at ? (
+              {project.estimate_setter &&
+              project.estimated_completion_set_at ? (
                 <RecordRow
                   label="Estimate updated by"
                   value={`${project.estimate_setter.name} · ${formatDateTime(
@@ -955,6 +1503,27 @@ export default function ProjectDetailPage() {
                   )}`}
                 />
               ) : null}
+              {isProduction ? (
+                <>
+                  <RecordRow
+                    label="Quantity"
+                    value={`${project.quantity} units`}
+                  />
+                  <RecordRow
+                    label="Completed quantity"
+                    value={`${project.completed_quantity} units`}
+                  />
+                </>
+              ) : (
+                <RecordRow
+                  label="Assignee"
+                  value={project.assignee?.name ?? "Unassigned"}
+                />
+              )}
+              <RecordRow
+                label="BOM template"
+                value={project.bom?.name ?? "Not attached"}
+              />
               <RecordRow
                 label="Last status change"
                 value={formatDateTime(project.status_changed_at)}
@@ -966,7 +1535,10 @@ export default function ProjectDetailPage() {
       </div>
 
       {editOpen ? (
-        <EditProjectModal project={project} onClose={() => setEditOpen(false)} />
+        <EditProjectModal
+          project={project}
+          onClose={() => setEditOpen(false)}
+        />
       ) : null}
       {estimateOpen ? (
         <EstimateModal
@@ -989,23 +1561,142 @@ export default function ProjectDetailPage() {
           onClose={() => setBomOpen(false)}
         />
       ) : null}
-      {progressOpen ? (
-        <ProgressModal project={project} onClose={() => setProgressOpen(false)} />
-      ) : null}
-      {testingOpen ? (
-        <SubmitTestingModal
+      {attachBomOpen ? (
+        <AttachBomModal
           project={project}
-          users={usersQuery.data ?? []}
-          onClose={() => setTestingOpen(false)}
+          boms={bomsQuery.data ?? []}
+          bomsLoading={bomsQuery.isLoading}
+          onClose={() => setAttachBomOpen(false)}
         />
       ) : null}
-      {resultOpen ? (
-        <TestResultModal project={project} onClose={() => setResultOpen(false)} />
+      {bomDetailsOpen ? (
+        <BomDetailsModal
+          project={project}
+          open={bomDetailsOpen}
+          onClose={() => setBomDetailsOpen(false)}
+          openRequestsByItem={openRequestsByItem}
+          isProduction={isProduction}
+          canRequestLine={canAct && project.status !== "COMPLETED"}
+          requestingItemId={
+            createRequest.isPending ? createRequest.variables?.itemId : undefined
+          }
+          requestsLoading={purchasesQuery.isLoading}
+          onRequestLine={(itemId) => {
+            const line = project.bom_lines.find(
+              (candidate) => candidate.item.id === itemId,
+            );
+            setShortageRequest({
+              itemId,
+              title: "Raise purchase request",
+              description: line
+                ? `${line.item.sku} · ${line.item.name}`
+                : project.name,
+            });
+          }}
+          footer={
+            <>
+              <Button
+                variant="outline"
+                onClick={() => setBomDetailsOpen(false)}
+              >
+                Close
+              </Button>
+              {isAdmin && canAttachBom ? (
+                <Button
+                  variant="outline"
+                  onClick={() => {
+                    setBomDetailsOpen(false);
+                    setAttachBomOpen(true);
+                  }}
+                  disabled={bomsQuery.isLoading}
+                >
+                  <Layers className="h-3.5 w-3.5" />
+                  Attach BOM
+                </Button>
+              ) : null}
+              {isAdmin && canEditBom ? (
+                <Button
+                  variant="outline"
+                  onClick={() => {
+                    setBomDetailsOpen(false);
+                    setBomOpen(true);
+                  }}
+                  disabled={inventoryQuery.isLoading}
+                  title={
+                    isProduction
+                      ? "Edit BOM before production starts or a purchase request is raised"
+                      : "Edit BOM"
+                  }
+                >
+                  <Pencil className="h-3.5 w-3.5" />
+                  Edit BOM
+                </Button>
+              ) : null}
+              {isAdmin && canVerifyBom ? (
+                <Button
+                  variant="primary"
+                  onClick={() => verifyBom.mutate()}
+                  loading={verifyBom.isPending}
+                  disabled={!hasBomLines || verifyBom.isPending}
+                  title={
+                    hasBomLines
+                      ? "Verify BOM and send to Store for inventory allocation"
+                      : "Add BOM lines or attach a template first"
+                  }
+                >
+                  <ShieldCheck className="h-3.5 w-3.5" />
+                  Verify BOM
+                </Button>
+              ) : null}
+            </>
+          }
+        />
+      ) : null}
+      {progressOpen ? (
+        <ProgressModal
+          project={project}
+          onClose={() => setProgressOpen(false)}
+        />
+      ) : null}
+      {stageRowForModal ? (
+        <StageProgressModal
+          project={project}
+          stageRow={stageRowForModal}
+          onClose={() => setStageProgressStage(null)}
+        />
       ) : null}
       {completeOpen ? (
         <CompleteProjectModal
           project={project}
           onClose={() => setCompleteOpen(false)}
+        />
+      ) : null}
+      {allocateOpen ? (
+        <AllocateStockModal
+          project={project}
+          onClose={() => setAllocateOpen(false)}
+        />
+      ) : null}
+      {shortageRequest ? (
+        <RequestShortageModal
+          title={shortageRequest.title}
+          description={shortageRequest.description}
+          loading={
+            shortageRequest.itemId
+              ? createRequest.isPending
+              : createShortageRequest.isPending
+          }
+          onClose={() => setShortageRequest(null)}
+          onSubmit={(reason) => {
+            if (shortageRequest.itemId) {
+              createRequest.mutate({
+                itemId: shortageRequest.itemId,
+                reason,
+              });
+            } else {
+              createShortageRequest.mutate(reason);
+            }
+          }}
         />
       ) : null}
       <StartProductionModal
@@ -1039,10 +1730,17 @@ function SummaryCard({
       <div className="flex items-start justify-between gap-3">
         <div className="min-w-0">
           <p className="text-[11px] font-medium text-slate-500">{label}</p>
-          <p className="mt-1 truncate text-xl font-bold text-slate-900">{value}</p>
+          <p className="mt-1 truncate text-xl font-bold text-slate-900">
+            {value}
+          </p>
           <p className="mt-0.5 text-[10px] text-slate-400">{hint}</p>
         </div>
-        <span className={cn("flex h-9 w-9 items-center justify-center rounded-lg", tone)}>
+        <span
+          className={cn(
+            "flex h-9 w-9 items-center justify-center rounded-lg",
+            tone,
+          )}
+        >
           <Icon className="h-4 w-4" />
         </span>
       </div>
@@ -1110,12 +1808,17 @@ function StartProductionModal({
     >
       <div className="space-y-3 text-sm leading-6 text-slate-600">
         <p>
-          The project will move to <strong>In Production</strong>. All BOM
-          inventory must remain fully allocated.
+          The project will move to <strong>In Production</strong> and create
+          quantity-tracked stages: Store, Production, Testing, Quality, and
+          Dispatch.
         </p>
         <p className="rounded-lg bg-slate-50 px-3 py-2 text-xs">
-          Progress logging remains available to the assigned team. An Admin can
-          submit the project for testing when production is complete.
+          Production starts for the <strong>{project.allocated_units}</strong>{" "}
+          allocated unit{project.allocated_units === 1 ? "" : "s"} of{" "}
+          <strong>{project.quantity}</strong>. Each department logs its own stage
+          quantities; downstream stages receive them automatically and status
+          advances until all allocated units are dispatched. Additional stock can
+          be allocated later to produce the remaining units.
         </p>
       </div>
     </Modal>

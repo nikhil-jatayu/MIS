@@ -3,7 +3,12 @@ from __future__ import annotations
 from fastapi.testclient import TestClient
 
 from app.core.config import settings
-from tests.helpers import create_inventory_item, create_project
+from tests.helpers import (
+    create_inventory_item,
+    create_project,
+    record_stage_progress,
+    start_production,
+)
 
 
 def _ready_project(client, auth_headers, standard_users, *, name="Flow Project", tester=False):
@@ -19,6 +24,7 @@ def _ready_project(client, auth_headers, standard_users, *, name="Flow Project",
         name=name,
         member_ids=members,
         bom=[(item["id"], 2)],
+        allocate=True,
     )
 
 
@@ -27,58 +33,96 @@ def test_progress_logs_are_append_only_and_restricted(
 ):
     project = _ready_project(client, auth_headers, standard_users, name="Progress Build")
 
-    first = client.post(
+    manual = client.post(
         f"/api/v1/projects/{project['id']}/progress-logs",
         headers=auth_headers["user"],
         json={"note": "Completed schematic capture", "progress_percent": 20},
     )
-    assert first.status_code == 201, first.text
-    assert first.json()["user"]["email"] == "member@jatayues.com"
+    assert manual.status_code == 422
+    assert manual.json()["error"]["code"] == "STAGE_PROGRESS_REQUIRED"
 
-    project_now = client.get(
-        f"/api/v1/projects/{project['id']}", headers=auth_headers["user"]
-    ).json()
-    assert project_now["progress_percent"] == 20
-
-    decrease = client.post(
-        f"/api/v1/projects/{project['id']}/progress-logs",
-        headers=auth_headers["user"],
-        json={"note": "Rollback", "progress_percent": 10},
-    )
-    assert decrease.status_code == 422
-    assert decrease.json()["error"]["code"] == "PROGRESS_DECREASE"
-
-    full = client.post(
-        f"/api/v1/projects/{project['id']}/progress-logs",
-        headers=auth_headers["user"],
-        json={"note": "Done", "progress_percent": 100},
-    )
-    assert full.status_code == 422
-    assert full.json()["error"]["code"] == "PROGRESS_SIGN_OFF_REQUIRED"
+    start_production(client, auth_headers["admin"], project["id"])
 
     unassigned = client.post(
-        f"/api/v1/projects/{project['id']}/progress-logs",
+        f"/api/v1/projects/{project['id']}/stage-progress",
         headers=auth_headers["other"],
-        json={"note": "Not my project", "progress_percent": 25},
+        json={"stage": "STORE", "quantity_completed": 1},
     )
     assert unassigned.status_code == 403
+
+    progressed = record_stage_progress(
+        client,
+        auth_headers["admin"],
+        project["id"],
+        "STORE",
+        1,
+        note="Stock verified and handed to production",
+    )
+    assert progressed["status"] == "IN_PRODUCTION"
+    store_stage = next(stage for stage in progressed["stages"] if stage["stage"] == "STORE")
+    production_stage = next(
+        stage for stage in progressed["stages"] if stage["stage"] == "PRODUCTION"
+    )
+    assert store_stage["quantity_completed"] == 1
+    assert store_stage["progress_percent"] == 100.0
+    assert store_stage["completed_at"] is not None
+    assert production_stage["quantity_received"] == 1
+
+    decrease = client.post(
+        f"/api/v1/projects/{project['id']}/stages/PRODUCTION/progress",
+        headers=auth_headers["admin"],
+        json={"stage": "PRODUCTION", "quantity_completed": 5},
+    )
+    assert decrease.status_code == 422
+    assert decrease.json()["error"]["code"] == "QUANTITY_EXCEEDS_RECEIVED"
 
     logs = client.get(
         f"/api/v1/projects/{project['id']}/progress-logs", headers=auth_headers["other"]
     )
     assert logs.status_code == 200
     assert logs.json()["total"] == 1
+    log = logs.json()["items"][0]
+    assert log["stage"] == "STORE"
+    assert log["quantity_completed"] == 1
+    assert log["quantity_received"] == 1
+    assert log["progress_percent"] == 100
+    assert log["user"]["email"] == "admin@jatayues.com"
 
-    log_id = first.json()["id"]
     edit = client.put(
-        f"/api/v1/projects/{project['id']}/progress-logs/{log_id}",
+        f"/api/v1/projects/{project['id']}/progress-logs/{log['id']}",
         headers=auth_headers["admin"],
         json={"note": "tampered"},
     )
     assert edit.status_code in {404, 405}
 
 
-def test_production_testing_pass_fail_and_signoff(client: TestClient, auth_headers, standard_users):
+def test_stage_progress_alias_route_generates_default_note(
+    client: TestClient, auth_headers, standard_users
+):
+    project = _ready_project(client, auth_headers, standard_users, name="Alias Note Build")
+    start_production(client, auth_headers["admin"], project["id"])
+
+    # The alias route takes the stage in the body (as the frontend does) and the
+    # note is optional — the service must generate the default note from the
+    # enum even though Pydantic delivers the stage as a plain string.
+    response = client.post(
+        f"/api/v1/projects/{project['id']}/stage-progress",
+        headers=auth_headers["store"],
+        json={"stage": "STORE", "quantity_completed": 1},
+    )
+    assert response.status_code == 200, response.text
+    assert response.json()["status"] == "IN_PRODUCTION"
+
+    logs = client.get(
+        f"/api/v1/projects/{project['id']}/progress-logs",
+        headers=auth_headers["user"],
+    )
+    assert logs.status_code == 200
+    assert logs.json()["total"] == 1
+    assert logs.json()["items"][0]["note"] == "Store completed 1 of 1"
+
+
+def test_production_pipeline_stages_and_signoff(client: TestClient, auth_headers, standard_users):
     project = _ready_project(
         client, auth_headers, standard_users, name="Testing Build", tester=True
     )
@@ -96,60 +140,23 @@ def test_production_testing_pass_fail_and_signoff(client: TestClient, auth_heade
     )
     assert started.status_code == 200
     assert started.json()["status"] == "IN_PRODUCTION"
+    assert [stage["stage"] for stage in started.json()["stages"]] == [
+        "STORE",
+        "PRODUCTION",
+        "TESTING",
+        "QUALITY",
+        "DISPATCH",
+    ]
 
-    not_member = client.post(
-        f"/api/v1/projects/{project['id']}/submit-testing",
-        headers=auth_headers["user"],
-        json={"tester_id": str(standard_users["tester"].id)},
-    )
-    assert not_member.status_code == 403
+    # Tester assignment is no longer required: testing/quality are pipeline stages.
+    assert started.json()["assigned_tester_id"] is None
 
-    submitted = client.post(
-        f"/api/v1/projects/{project['id']}/submit-testing",
+    early_admin_complete = client.post(
+        f"/api/v1/projects/{project['id']}/complete",
         headers=auth_headers["admin"],
-        json={"tester_id": str(standard_users["tester"].id)},
+        json={"note": "Too early"},
     )
-    assert submitted.status_code == 200, submitted.text
-    assert submitted.json()["status"] == "IN_TESTING"
-    assert submitted.json()["assigned_tester_id"] == str(standard_users["tester"].id)
-    tester_membership = next(
-        member
-        for member in submitted.json()["members"]
-        if member["user"]["id"] == str(standard_users["tester"].id)
-    )
-    assert tester_membership["department"] in {"testing", "production", None}
-
-    wrong_tester = client.post(
-        f"/api/v1/projects/{project['id']}/test-result",
-        headers=auth_headers["user"],
-        json={"result": "PASS", "note": "Looks good"},
-    )
-    assert wrong_tester.status_code == 403
-
-    failed = client.post(
-        f"/api/v1/projects/{project['id']}/test-result",
-        headers=auth_headers["tester"],
-        json={"result": "FAIL", "note": "Thermal test failed at 70 degrees"},
-    )
-    assert failed.status_code == 200, failed.text
-    assert failed.json()["status"] == "IN_PRODUCTION"
-    assert failed.json()["test_result"] == "FAIL"
-
-    resubmitted = client.post(
-        f"/api/v1/projects/{project['id']}/submit-testing",
-        headers=auth_headers["admin"],
-        json={"tester_id": str(standard_users["tester"].id)},
-    )
-    assert resubmitted.status_code == 200
-
-    passed = client.post(
-        f"/api/v1/projects/{project['id']}/test-result",
-        headers=auth_headers["tester"],
-        json={"result": "PASS", "note": "Re-test passed"},
-    )
-    assert passed.status_code == 200
-    assert passed.json()["status"] == "IN_TESTING"
-    assert passed.json()["test_result"] == "PASS"
+    assert early_admin_complete.status_code == 409
 
     user_complete = client.post(
         f"/api/v1/projects/{project['id']}/complete",
@@ -158,14 +165,38 @@ def test_production_testing_pass_fail_and_signoff(client: TestClient, auth_heade
     )
     assert user_complete.status_code == 403
 
-    completed = client.post(
+    expected_statuses = {
+        "STORE": "IN_PRODUCTION",
+        "PRODUCTION": "TESTING",
+        "TESTING": "QUALITY",
+        "QUALITY": "DISPATCH",
+    }
+    for stage, expected_status in expected_statuses.items():
+        progressed = record_stage_progress(client, auth_headers["admin"], project["id"], stage, 1)
+        assert progressed["status"] == expected_status
+
+    completed = record_stage_progress(
+        client,
+        auth_headers["admin"],
+        project["id"],
+        "DISPATCH",
+        1,
+        note="Dispatched and documentation archived",
+    )
+    assert completed["status"] == "COMPLETED"
+    assert completed["progress_percent"] == 100
+
+    fetched = client.get(f"/api/v1/projects/{project['id']}", headers=auth_headers["admin"])
+    assert fetched.status_code == 200
+    assert fetched.json()["status"] == "COMPLETED"
+    assert fetched.json()["progress_percent"] == 100
+
+    already_complete = client.post(
         f"/api/v1/projects/{project['id']}/complete",
         headers=auth_headers["admin"],
-        json={"note": "QA passed and documentation archived"},
+        json={"note": "Duplicate sign-off"},
     )
-    assert completed.status_code == 200, completed.text
-    assert completed.json()["status"] == "COMPLETED"
-    assert completed.json()["progress_percent"] == 100
+    assert already_complete.status_code == 409
 
     after_complete = client.post(
         f"/api/v1/projects/{project['id']}/progress-logs",
@@ -174,6 +205,14 @@ def test_production_testing_pass_fail_and_signoff(client: TestClient, auth_heade
     )
     assert after_complete.status_code == 409
     assert after_complete.json()["error"]["code"] == "PROJECT_COMPLETED"
+
+    after_stage = client.post(
+        f"/api/v1/projects/{project['id']}/stages/STORE/progress",
+        headers=auth_headers["admin"],
+        json={"stage": "STORE", "quantity_completed": 1},
+    )
+    assert after_stage.status_code == 409
+    assert after_stage.json()["error"]["code"] == "PROJECT_COMPLETED"
 
 
 def test_cannot_start_production_with_shortage(client: TestClient, auth_headers, standard_users):
@@ -190,7 +229,7 @@ def test_cannot_start_production_with_shortage(client: TestClient, auth_headers,
         headers=auth_headers["admin"],
     )
     assert start.status_code == 409
-    assert start.json()["error"]["code"] == "INVALID_STATUS_TRANSITION"
+    assert start.json()["error"]["code"] == "INVENTORY_NOT_READY"
 
 
 def test_attachment_upload_download_and_limits(
@@ -242,12 +281,8 @@ def test_attachment_upload_download_and_limits(
     assert too_large.json()["error"]["code"] == "FILE_TOO_LARGE"
 
 
-def test_removed_assigned_tester_loses_test_result_access(
-    client: TestClient, auth_headers, standard_users
-):
-    project = _ready_project(
-        client, auth_headers, standard_users, name="Removed Tester Build", tester=True
-    )
+def test_department_users_can_log_their_own_stage(client: TestClient, auth_headers, standard_users):
+    project = _ready_project(client, auth_headers, standard_users, name="Department Access Build")
 
     started = client.post(
         f"/api/v1/projects/{project['id']}/start-production",
@@ -255,40 +290,31 @@ def test_removed_assigned_tester_loses_test_result_access(
     )
     assert started.status_code == 200
 
-    submitted = client.post(
-        f"/api/v1/projects/{project['id']}/submit-testing",
-        headers=auth_headers["admin"],
-        json={"tester_id": str(standard_users["tester"].id)},
-    )
-    assert submitted.status_code == 200
-    assert submitted.json()["assigned_tester_id"] == str(standard_users["tester"].id)
+    # Store department user is not a project member but owns the Store stage.
+    store_progress = record_stage_progress(client, auth_headers["store"], project["id"], "STORE", 1)
+    assert store_progress["status"] == "IN_PRODUCTION"
 
-    removed = client.put(
-        f"/api/v1/projects/{project['id']}/members",
-        headers=auth_headers["admin"],
-        json={
-            "members": [
-                {
-                    "user_id": str(standard_users["user"].id),
-                    "department": "production",
-                }
-            ]
-        },
+    # The same user cannot update a different department's stage.
+    wrong_stage = client.post(
+        f"/api/v1/projects/{project['id']}/stages/PRODUCTION/progress",
+        headers=auth_headers["store"],
+        json={"stage": "PRODUCTION", "quantity_completed": 1},
     )
-    assert removed.status_code == 200, removed.text
-    assert removed.json()["assigned_tester_id"] is None
+    assert wrong_stage.status_code == 403
 
+    # Project membership does not confer permission to log another department's work.
+    for route in ("stage-progress", "stages/PRODUCTION/progress"):
+        denied_member = client.post(
+            f"/api/v1/projects/{project['id']}/{route}",
+            headers=auth_headers["user"],
+            json={"stage": "PRODUCTION", "quantity_completed": 1},
+        )
+        assert denied_member.status_code == 403
+
+    # A user without a matching department and not on the team is denied.
     denied = client.post(
-        f"/api/v1/projects/{project['id']}/test-result",
-        headers=auth_headers["tester"],
-        json={"result": "PASS", "note": "Removed tester attempting submission"},
+        f"/api/v1/projects/{project['id']}/stages/PRODUCTION/progress",
+        headers=auth_headers["other"],
+        json={"stage": "PRODUCTION", "quantity_completed": 1},
     )
     assert denied.status_code == 403
-
-    admin_result = client.post(
-        f"/api/v1/projects/{project['id']}/test-result",
-        headers=auth_headers["admin"],
-        json={"result": "PASS", "note": "Admin recorded result"},
-    )
-    assert admin_result.status_code == 200, admin_result.text
-    assert admin_result.json()["test_result"] == "PASS"

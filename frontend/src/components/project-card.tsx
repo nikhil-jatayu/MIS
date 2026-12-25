@@ -59,10 +59,18 @@ export function ProjectCard({ project }: { project: Project }) {
           <div className="mb-1.5 flex items-center justify-between text-[11px]">
             <span className="font-medium text-slate-500">Progress</span>
             <span className="font-bold text-slate-700">
-              {project.progress_percent}%
+              {project.type === "RND" &&
+              project.progress_percent === 0 &&
+              project.status !== "COMPLETED"
+                ? "Update-based"
+                : `${project.progress_percent}%`}
             </span>
           </div>
-          <ProgressBar value={project.progress_percent} />
+          {project.type === "RND" &&
+          project.progress_percent === 0 &&
+          project.status !== "COMPLETED" ? null : (
+            <ProgressBar value={project.progress_percent} />
+          )}
         </div>
 
         <div className="mt-4 grid grid-cols-2 gap-3 text-[11px]">
@@ -86,23 +94,39 @@ export function ProjectCard({ project }: { project: Project }) {
               {pluralise(project.members.length, "member")}
             </span>
           </div>
-          <div
-            className={cn(
-              "flex items-center gap-1.5",
-              project.is_inventory_ready ? "text-emerald-700" : "text-amber-700",
-            )}
-          >
-            {project.is_inventory_ready ? (
-              <PackageCheck className="h-3.5 w-3.5" />
-            ) : (
+          {project.type === "RND" ? (
+            <div className="flex items-center gap-1.5 text-slate-600">
+              <Users className="h-3.5 w-3.5 text-slate-400" />
+              <span>
+                {project.assignee
+                  ? `${project.assignee.name.split(" ")[0]} · manual`
+                  : "Manual progress"}
+              </span>
+            </div>
+          ) : project.bom_lines.length === 0 ? (
+            <div className="flex items-center gap-1.5 text-amber-700">
               <TriangleAlert className="h-3.5 w-3.5" />
-            )}
-            <span>
-              {project.is_inventory_ready
-                ? "Inventory ready"
-                : `${pluralise(project.shortage_count, "shortage")}`}
-            </span>
-          </div>
+              <span>BOM needed</span>
+            </div>
+          ) : (
+            <div
+              className={cn(
+                "flex items-center gap-1.5",
+                project.is_inventory_ready ? "text-emerald-700" : "text-amber-700",
+              )}
+            >
+              {project.is_inventory_ready ? (
+                <PackageCheck className="h-3.5 w-3.5" />
+              ) : (
+                <TriangleAlert className="h-3.5 w-3.5" />
+              )}
+              <span>
+                {project.is_inventory_ready
+                  ? "Inventory ready"
+                  : `${pluralise(project.shortage_count, "shortage")}`}
+              </span>
+            </div>
+          )}
         </div>
 
         {project.bom_lines.length > 0 ? (
@@ -110,7 +134,8 @@ export function ProjectCard({ project }: { project: Project }) {
             <div className="flex items-center justify-between text-[10px] font-semibold tracking-wide text-slate-500 uppercase">
               <span>Inventory checklist</span>
               <span>
-                {allocated}/{required} units
+                {project.allocated_units}/{project.quantity} units ·{" "}
+                {allocated}/{required} qty
               </span>
             </div>
             <div className="mt-1.5 space-y-1">

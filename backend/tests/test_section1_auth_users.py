@@ -15,7 +15,7 @@ def test_seed_is_idempotent_and_first_login_forces_password_change(client, db):
 
     login = client.post(
         "/api/v1/auth/login",
-        json={"email": "ashmant@jatayues.com", "password": "Ashmant@123"},
+        json={"email": "ashmant@jatayues.com", "password": "JatayuTEST1#"},
     )
     assert login.status_code == 200, login.text
     payload = login.json()
@@ -30,7 +30,7 @@ def test_seed_is_idempotent_and_first_login_forces_password_change(client, db):
         "/api/v1/auth/change-password",
         headers=headers,
         json={
-            "current_password": "Ashmant@123",
+            "current_password": "JatayuTEST1#",
             "new_password": "NewAshmant@456",
         },
     )
@@ -43,7 +43,7 @@ def test_seed_is_idempotent_and_first_login_forces_password_change(client, db):
 
     old_login = client.post(
         "/api/v1/auth/login",
-        json={"email": "ashmant@jatayues.com", "password": "Ashmant@123"},
+        json={"email": "ashmant@jatayues.com", "password": "JatayuTEST1#"},
     )
     assert old_login.status_code == 401
     new_login = client.post(
@@ -131,11 +131,13 @@ def test_super_admin_user_management_and_password_reset(client, auth_headers):
             "name": "New Engineer",
             "email": "engineer@jatayues.com",
             "role": "USER",
+            "department": "production",
             "temporary_password": "TempPass@123",
         },
     )
     assert create.status_code == 201, create.text
     user_id = create.json()["id"]
+    assert create.json()["department"] == "production"
     assert create.json()["must_change_password"] is True
 
     duplicate = client.post(
@@ -145,6 +147,7 @@ def test_super_admin_user_management_and_password_reset(client, auth_headers):
             "name": "Duplicate",
             "email": "engineer@jatayues.com",
             "role": "USER",
+            "department": "production",
             "temporary_password": "TempPass@123",
         },
     )
@@ -173,6 +176,40 @@ def test_super_admin_user_management_and_password_reset(client, auth_headers):
     )
     assert role_change.status_code == 200
     assert role_change.json()["role"] == "ADMIN"
+
+
+def test_user_create_requires_department_and_defaults_password(client, auth_headers):
+    missing_department = client.post(
+        "/api/v1/users",
+        headers=auth_headers["super"],
+        json={
+            "name": "No Department",
+            "email": "nodept@jatayues.com",
+            "role": "USER",
+        },
+    )
+    assert missing_department.status_code == 422
+    assert missing_department.json()["error"]["details"][0]["field"] == "department"
+
+    created = client.post(
+        "/api/v1/users",
+        headers=auth_headers["super"],
+        json={
+            "name": "Default Password User",
+            "email": "defaultpass@jatayues.com",
+            "role": "USER",
+            "department": "quality",
+        },
+    )
+    assert created.status_code == 201, created.text
+    assert created.json()["department"] == "quality"
+    assert created.json()["must_change_password"] is True
+
+    login = client.post(
+        "/api/v1/auth/login",
+        json={"email": "defaultpass@jatayues.com", "password": "JatayuTEST1#"},
+    )
+    assert login.status_code == 200, login.text
 
 
 def test_password_policy_and_self_protection(client, auth_headers, standard_users):

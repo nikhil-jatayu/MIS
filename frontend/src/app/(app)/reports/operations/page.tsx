@@ -1,7 +1,9 @@
 "use client";
 
 import { useQuery } from "@tanstack/react-query";
-import { useMemo, useState, type FormEvent, type ReactNode } from "react";
+import { ChevronDown } from "lucide-react";
+import Link from "next/link";
+import { Fragment, useMemo, useState, type FormEvent, type ReactNode } from "react";
 
 import {
   AlertBanner,
@@ -15,9 +17,15 @@ import {
 } from "@/components/ui";
 import { apiFetch, errorMessage } from "@/lib/api";
 import type { Page, Project } from "@/lib/types";
+import {
+  cn,
+  PROJECT_STATUS_LABELS,
+  PROJECT_STATUS_ORDER,
+} from "@/lib/utils";
 import type {
   CountBreakdown,
   OperationsReportSummary,
+  PurchaseRequestReportRow,
 } from "@/lib/operations-reporting-types";
 
 function isoDate(value: Date): string {
@@ -149,6 +157,158 @@ function ScopeNote({ children }: { children: string }) {
   );
 }
 
+function PurchaseRegisterTable({ rows }: { rows: PurchaseRequestReportRow[] }) {
+  const [expandedId, setExpandedId] = useState<string | null>(null);
+  const groups = useMemo(() => {
+    const map = new Map<
+      string,
+      {
+        id: string;
+        project_name: string;
+        requester_name: string;
+        status: PurchaseRequestReportRow["status"];
+        created_at: string;
+        delivered_at: string | null;
+        items: PurchaseRequestReportRow[];
+      }
+    >();
+    for (const row of rows) {
+      const existing = map.get(row.id);
+      if (existing) {
+        existing.items.push(row);
+      } else {
+        map.set(row.id, {
+          id: row.id,
+          project_name: row.project_name,
+          requester_name: row.requester_name,
+          status: row.status,
+          created_at: row.created_at,
+          delivered_at: row.delivered_at,
+          items: [row],
+        });
+      }
+    }
+    return Array.from(map.values());
+  }, [rows]);
+
+  return (
+    <div className="overflow-x-auto">
+      <table className="min-w-full divide-y divide-slate-200 text-sm">
+        <thead className="bg-slate-50 text-left text-xs text-slate-500">
+          <tr>
+            <th className="px-4 py-3 font-semibold">Project / BOM</th>
+            <th className="px-4 py-3 font-semibold">Quantity</th>
+            <th className="px-4 py-3 font-semibold">Status</th>
+            <th className="px-4 py-3 font-semibold">Requested by</th>
+            <th className="px-4 py-3 font-semibold">Requested</th>
+            <th className="px-4 py-3 font-semibold">Delivered</th>
+          </tr>
+        </thead>
+        <tbody className="divide-y divide-slate-100">
+          {groups.map((group) => {
+            const expanded = expandedId === group.id;
+            const totalQuantity = group.items.reduce(
+              (total, item) => total + item.quantity,
+              0,
+            );
+            const singleItem =
+              group.items.length === 1 ? group.items[0] : null;
+            return (
+              <Fragment key={group.id}>
+                <tr
+                  className="cursor-pointer transition hover:bg-slate-50/80"
+                  onClick={() => setExpandedId(expanded ? null : group.id)}
+                >
+                  <td className="px-4 py-3">
+                    <div className="flex items-start gap-2">
+                      <ChevronDown
+                        className={cn(
+                          "mt-0.5 h-4 w-4 shrink-0 text-slate-400 transition",
+                          expanded && "rotate-180",
+                        )}
+                      />
+                      <div className="min-w-0">
+                        <p className="font-medium text-slate-900">
+                          {group.project_name}
+                        </p>
+                        <p className="text-xs text-slate-500">
+                          {singleItem
+                            ? `${singleItem.item_name} · ${singleItem.sku}`
+                            : `${group.items.length} components · click to view quantities`}
+                        </p>
+                        <Link
+                          href={`/purchases/${group.id}`}
+                          className="mt-1 inline-block text-[11px] font-semibold text-[#0f5c73] hover:underline"
+                          onClick={(event) => event.stopPropagation()}
+                        >
+                          Open request →
+                        </Link>
+                      </div>
+                    </div>
+                  </td>
+                  <td className="px-4 py-3 text-xs tabular-nums text-slate-700">
+                    {formatNumber(totalQuantity)}
+                  </td>
+                  <td className="px-4 py-3 text-xs text-slate-700">
+                    {humanize(group.status)}
+                  </td>
+                  <td className="px-4 py-3 text-xs text-slate-700">
+                    {group.requester_name}
+                  </td>
+                  <td className="px-4 py-3 text-xs text-slate-600">
+                    {formatDate(group.created_at)}
+                  </td>
+                  <td className="px-4 py-3 text-xs text-slate-600">
+                    {formatDate(group.delivered_at)}
+                  </td>
+                </tr>
+                {expanded ? (
+                  <tr className="bg-slate-50/60">
+                    <td colSpan={6} className="px-4 py-3">
+                      <div className="rounded-xl border border-slate-200 bg-white p-3">
+                        <p className="text-[11px] font-semibold tracking-wide text-slate-500 uppercase">
+                          Requested component quantities
+                        </p>
+                        <div className="mt-2 grid gap-1.5 sm:grid-cols-2">
+                          {group.items.map((item, index) => (
+                            <div
+                              key={`${item.id}-${item.sku}-${index}`}
+                              className="flex items-center justify-between gap-3 rounded-lg bg-slate-50 px-3 py-2"
+                            >
+                              <span className="min-w-0">
+                                <span className="block truncate text-xs font-medium text-slate-900">
+                                  {item.item_name}
+                                </span>
+                                <span className="block font-mono text-[10px] text-slate-500">
+                                  {item.sku}
+                                </span>
+                              </span>
+                              <span className="shrink-0 text-xs font-semibold tabular-nums text-slate-900">
+                                × {formatNumber(item.quantity)}
+                              </span>
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    </td>
+                  </tr>
+                ) : null}
+              </Fragment>
+            );
+          })}
+          {groups.length === 0 ? (
+            <tr>
+              <td colSpan={6} className="px-4 py-10 text-center text-sm text-slate-500">
+                No purchase requests match this period and filter selection.
+              </td>
+            </tr>
+          ) : null}
+        </tbody>
+      </table>
+    </div>
+  );
+}
+
 type Tab = "projects" | "inventory" | "purchases";
 
 export default function OperationsReportsPage() {
@@ -266,16 +426,9 @@ export default function OperationsReportsPage() {
                 onChange={(event) => setProjectStatus(event.target.value)}
               >
                 <option value="">All statuses</option>
-                {[
-                  "PENDING_INVENTORY",
-                  "READY_FOR_PRODUCTION",
-                  "AWAITING_DELIVERY",
-                  "IN_PRODUCTION",
-                  "IN_TESTING",
-                  "COMPLETED",
-                ].map((value) => (
+                {PROJECT_STATUS_ORDER.map((value) => (
                   <option key={value} value={value}>
-                    {humanize(value)}
+                    {PROJECT_STATUS_LABELS[value]}
                   </option>
                 ))}
               </Select>
@@ -493,35 +646,7 @@ export default function OperationsReportsPage() {
                 <div className="border-b border-slate-200 px-5 py-4">
                   <h3 className="text-sm font-semibold text-slate-900">Purchase-request register</h3>
                 </div>
-                <div className="overflow-x-auto">
-                  <table className="min-w-full divide-y divide-slate-200 text-sm">
-                    <thead className="bg-slate-50 text-left text-xs text-slate-500">
-                      <tr>
-                        <th className="px-4 py-3 font-semibold">Project / item</th>
-                        <th className="px-4 py-3 font-semibold">Quantity</th>
-                        <th className="px-4 py-3 font-semibold">Status</th>
-                        <th className="px-4 py-3 font-semibold">Requested by</th>
-                        <th className="px-4 py-3 font-semibold">Requested</th>
-                        <th className="px-4 py-3 font-semibold">Delivered</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-slate-100">
-                      {report.purchases.items.map((item) => (
-                        <tr key={item.id}>
-                          <td className="px-4 py-3"><p className="font-medium text-slate-900">{item.project_name}</p><p className="text-xs text-slate-500">{item.item_name} · {item.sku}</p></td>
-                          <td className="px-4 py-3 text-xs tabular-nums text-slate-700">{formatNumber(item.quantity)}</td>
-                          <td className="px-4 py-3 text-xs text-slate-700">{humanize(item.status)}</td>
-                          <td className="px-4 py-3 text-xs text-slate-700">{item.requester_name}</td>
-                          <td className="px-4 py-3 text-xs text-slate-600">{formatDate(item.created_at)}</td>
-                          <td className="px-4 py-3 text-xs text-slate-600">{formatDate(item.delivered_at)}</td>
-                        </tr>
-                      ))}
-                      {report.purchases.items.length === 0 ? (
-                        <tr><td colSpan={6} className="px-4 py-10 text-center text-sm text-slate-500">No purchase requests match this period and filter selection.</td></tr>
-                      ) : null}
-                    </tbody>
-                  </table>
-                </div>
+                <PurchaseRegisterTable rows={report.purchases.items} />
               </Card>
               <ScopeNote>{report.purchases.scope_note}</ScopeNote>
             </section>

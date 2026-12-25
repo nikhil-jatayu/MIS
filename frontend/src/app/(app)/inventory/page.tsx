@@ -95,7 +95,7 @@ export default function InventoryPage() {
       <PageHeader
         eyebrow="Stock control"
         title="Inventory"
-        description="Shared component and material stock. Project BOM allocation reduces available quantity automatically."
+        description="Shared component and material stock. Stock is reserved only when Store personnel or Admins manually allocate it to a project BOM."
         actions={
           canManage ? (
             <Button onClick={openCreate}>

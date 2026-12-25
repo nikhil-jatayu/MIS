@@ -19,7 +19,7 @@ from app.schemas.dashboard import (
     ProductionUnitDashboard,
 )
 from app.schemas.project import ProjectRead
-from app.services import alert_service
+from app.services import alert_service, project_service
 from app.services.project_service import project_load_options
 
 
@@ -120,11 +120,17 @@ def build_summary(db: Session, *, user: User) -> DashboardSummary:
         projects_active=active,
         projects_completed=int(rows.get(ProjectStatus.COMPLETED, 0)),
         projects_assigned=assigned,
+        bom_verification=int(rows.get(ProjectStatus.BOM_VERIFICATION, 0)),
+        bom_preparation=int(rows.get(ProjectStatus.BOM_PREPARATION, 0)),
         pending_inventory=int(rows.get(ProjectStatus.PENDING_INVENTORY, 0)),
         ready_for_production=int(rows.get(ProjectStatus.READY_FOR_PRODUCTION, 0)),
         awaiting_delivery=int(rows.get(ProjectStatus.AWAITING_DELIVERY, 0)),
         in_production=int(rows.get(ProjectStatus.IN_PRODUCTION, 0)),
         in_testing=int(rows.get(ProjectStatus.IN_TESTING, 0)),
+        testing=int(rows.get(ProjectStatus.TESTING, 0)),
+        quality=int(rows.get(ProjectStatus.QUALITY, 0)),
+        dispatch=int(rows.get(ProjectStatus.DISPATCH, 0)),
+        rnd_in_progress=int(rows.get(ProjectStatus.IN_PROGRESS, 0)),
         unread_alerts=alert_service.unread_count(db, user=user),
         escalated_alerts=alert_service.unread_escalated_count(db, user=user),
     )
@@ -165,4 +171,5 @@ def build_summary(db: Session, *, user: User) -> DashboardSummary:
         recent_projects=[ProjectRead.model_validate(project) for project in recent_projects],
         recent_alerts=recent_alerts,
         production=build_production_summary(db),
+        department_progress=project_service.department_progress(db),
     )

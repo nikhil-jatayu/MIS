@@ -64,8 +64,7 @@ jobs:
           cache-dependency-path: frontend/package-lock.json
       - name: Install dependencies
         working-directory: frontend
-        # Same as the Dockerfile: npm ci fails because the lockfile is out of sync.
-        run: npm install --no-audit --no-fund
+        run: npm ci --no-audit --no-fund
       - name: Lint
         working-directory: frontend
         run: npm run lint
